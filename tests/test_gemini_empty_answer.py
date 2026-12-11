@@ -16,13 +16,13 @@ class GeminiEmptyAnswerTests(unittest.TestCase):
     @patch.object(llm, "is_internet_available", return_value=True)
     def test_malformed_function_call_is_asked_again_instead_of_falling_back(self, _online):
         plan = '{"actions": [{"tool": "read_last_written", "args": {}}], "reply": "Reading it."}'
-        with patch.object(llm, "_request_gemini", side_effect=[MALFORMED, ("gemini-flash-latest", plan)]) as request, \
+        with patch.object(llm, "_request_gemini", side_effect=[MALFORMED, ("gemini-3.5-flash-lite", plan)]) as request, \
                 patch.object(llm.local_model, "available") as local:
             content, ok = llm.complete([{"role": "user", "content": "read it to me"}], "SYS", json_mode=True)
         self.assertTrue(ok)
         self.assertEqual(content, plan)
         self.assertEqual(request.call_count, 2)
-        self.assertEqual(request.call_args.kwargs.get("model"), "gemini-flash-latest")
+        self.assertIsNone(request.call_args.kwargs.get("model"))  # the same fast model, not the slower backup
         local.assert_not_called()
 
     @patch.dict(os.environ, {"JARVIS_GEMINI_API_KEY": "k"})
