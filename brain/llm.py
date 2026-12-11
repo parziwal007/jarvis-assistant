@@ -259,6 +259,9 @@ def _record_response(user_query, content):
     _save_history()
 
 
+GEMINI_EMPTY_PREFIX = "Gemini returned an empty response"
+
+
 def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=False, model=None):
     api_key = os.getenv("JARVIS_GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -291,6 +294,9 @@ def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=Fal
         "systemInstruction": {"parts": [{"text": system_prompt or SYSTEM_PROMPT}]},
         "contents": contents,
         "generationConfig": generation_config,
+        # Jarvis's planner prompt lists tools in plain text. Without this, Gemini sometimes tries a native
+        # function call instead of writing JSON and returns nothing (finishReason=MALFORMED_FUNCTION_CALL).
+        "toolConfig": {"functionCallingConfig": {"mode": "NONE"}},
     }
     model_path = urllib.parse.quote(model_name, safe=".-_")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_path}:generateContent"
@@ -322,7 +328,7 @@ def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=Fal
     if not content:
         finish_reason = candidates[0].get("finishReason", "unknown")
         raise RuntimeError(
-            f"Gemini returned an empty response (finishReason={finish_reason}). "
+            f"{GEMINI_EMPTY_PREFIX} (finishReason={finish_reason}). "
             "If this says MAX_TOKENS, raise JARVIS_MAX_TOKENS."
         )
     return model_name, content
@@ -472,6 +478,11 @@ def _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others):
     try:
         return _request_gemini(messages, system_prompt, max_tokens, json_mode)
     except RuntimeError as exc:
+        if str(exc).startswith(GEMINI_EMPTY_PREFIX) and "finishReason=MAX_TOKENS" not in str(exc):
+            # A one-off bad answer (e.g. MALFORMED_FUNCTION_CALL): asking again usually works, and is far
+            # quicker than falling back to the local model.
+            print(f"[LLM] {exc} Asking again...")
+            return _request_gemini(messages, system_prompt, max_tokens, json_mode, model=backup or None)
         busy = "HTTP 503" in str(exc) or "HTTP 429" in str(exc)
         if not busy or not backup:
             if busy:
