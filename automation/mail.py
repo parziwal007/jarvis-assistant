@@ -11,8 +11,8 @@ Optional:
 
 Reading never marks mail as read, deletes or moves anything. Mail is only sent when you
 say "send it" to a reply Jarvis read out to you, or as a short automatic "not available"
-reply while you're away (JARVIS_AUTO_REPLY=on). Email text is summarised by the same language model Jarvis uses (Gemini when online,
-local Ollama when offline).
+reply while you're away (JARVIS_AUTO_REPLY=on). Email text is summarised by the same cloud model Jarvis uses (Gemini), so mail needs
+the internet.
 """
 import datetime
 import email

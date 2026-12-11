@@ -21,6 +21,7 @@ from automation import app
 from brain import llm
 from mouth import speaker
 from brain import agent
+from brain import tasks
 from automation import security
 
 def _install_crash_logger():
@@ -118,6 +119,19 @@ def _locked_reply(text_input):
 
 
 def handle_command(text_input, source="typed"):
+    """Handles one command, then adds any background-task results that were held while the user was away."""
+    response, should_close = _handle_command(text_input, source)
+    if text_input in ("WAKE_SIGNAL_CONFIRMED", "SLEEP_SIGNAL_CONFIRMED") or should_close:
+        return response, should_close
+    if security.enabled() and security.is_locked():
+        return response, should_close
+    held = tasks.take_held()
+    if held and isinstance(response, str):
+        response = f"{response} {held}".strip()
+    return response, should_close
+
+
+def _handle_command(text_input, source="typed"):
     global _PENDING_ACTION
     user_text = text_input.lower().strip()
 
@@ -129,6 +143,8 @@ def handle_command(text_input, source="typed"):
             return "Locked. Say the password when you need me again.", False
         security.touch()
 
+    if _PENDING_ACTION is None:
+        _PENDING_ACTION = tasks.take_confirmation()  # a background task finished and needs a typed CONFIRM
     if _PENDING_ACTION is not None:
         if user_text == "cancel":
             _PENDING_ACTION = None
@@ -175,11 +191,7 @@ def handle_command(text_input, source="typed"):
                 f"{file_request['topic']}. Return only the essay text, without a preface or markdown fences."
             )
             content = llm.brain(essay_request)
-            if content.startswith((
-                "I cannot reach the local language model",
-                "The local language model is unavailable",
-                "Mainframe background computation hitch:",
-            )):
+            if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
                 return content, False
         if not content:
             return "Tell me what you would like written in the text file, Sarthak.", False

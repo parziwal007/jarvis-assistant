@@ -27,3 +27,6 @@ Jarvis Notes/
 .idea/
 .DS_Store
 Thumbs.db
+jarvis_memory.json
+jarvis_routines.json
+jarvis_history.json

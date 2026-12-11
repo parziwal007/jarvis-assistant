@@ -519,6 +519,12 @@ def execute_confirmed_action(request):
         log_path = _record_action("power", key, "confirmed")
         return f"{tools.run_power_action(key)} Action log: {log_path}."
 
+    if request.action == "tool":
+        from automation import tools
+
+        log_path = _record_action(request.payload.get("kind", "tool"), request.payload.get("label", ""), "confirmed")
+        return f"{tools.run_confirmed(request.payload)} Action log: {log_path}."
+
     raise ValueError(f"Unsupported confirmation action: {request.action}")
 
 

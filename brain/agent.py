@@ -11,10 +11,53 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm
+from brain import llm, memory, offline, persona, tasks
 
 MAX_ACTIONS = 6
+MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
+MAX_TOTAL_STEPS = 12
+RESULT_CHARS = 1500  # how much of one tool's output the planner sees again
 logger = logging.getLogger(__name__)
+
+
+LOCAL_RULES = (
+    "Rules:\n"
+    "- Information or conversation only: \"actions\": [] and the answer in \"reply\" (short spoken English, "
+    "no markdown).\n"
+    "- Laptop tasks: list the tool calls in order (at most {max_actions}) and set \"reply\" to one short line "
+    "about what you're doing. Never claim something already happened.\n"
+    "- Set \"done\": false only when you must see the results before the next step; you then get a "
+    "[Tool results] message and either continue or finish with no actions and a one-sentence summary.\n"
+    "- Long writing: pass an instruction in \"write_about\"; never write it yourself.\n"
+    "- \"Open X folder\" means open_folder; \"delete X\" means delete_item (it asks to confirm); \"close X\" "
+    "means close_app; \"click X\" means click_on; \"type X\" means type_text.\n"
+    "- run_powershell only when no tool fits; answer from its output in plain words.\n"
+    "- \"Remember that X\" means remember; also remember lasting facts the user mentions (never secrets).\n"
+    "- The internet is down: web, YouTube, email, WhatsApp, calendar and code review can't be used. If the "
+    "user needs one of those, say so in \"reply\" with no actions.\n"
+    "- Use only the listed tools and argument names, fill every required argument, and never do anything "
+    "the user did not ask for. If the request is unclear, ask one short question with no actions.\n"
+)
+
+
+def _local_planner_prompt(spoken=False):
+    """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
+    name = tools.user_name()
+    example = json.dumps({"actions": [{"tool": "set_volume", "args": {"level": 30}}],
+                          "reply": "Setting the volume to 30.", "done": True})
+    remembered = memory.prompt_section()
+    return (
+        f"{persona.personality()}\n"
+        "The internet is down right now, so you are running on a local model. "
+        f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
+        f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
+        + (f"{remembered}\n\n" if remembered else "")
+        + "Respond with ONE JSON object and nothing else, in this shape:\n"
+        f"{example}\n\n"
+        + LOCAL_RULES.format(max_actions=MAX_ACTIONS)
+        + ("- This was heard by the microphone. If it clearly isn't meant for Jarvis, return "
+           "{\"actions\": [], \"reply\": \"\"}.\n" if spoken else "")
+    )
 
 
 def _planner_prompt(spoken=False):
@@ -24,13 +67,17 @@ def _planner_prompt(spoken=False):
             {"tool": "write_in_notepad", "args": {"write_about": "a 300-word essay about the sun", "title": "Sun essay"}},
         ],
         "reply": "Writing your essay on the sun in Notepad.",
+        "done": True,
     })
     now = datetime.datetime.now()
+    remembered = memory.prompt_section()
+    remembered = f"{remembered}\n\n" if remembered else ""
     return (
-        f"You are Jarvis, {name}'s voice-controlled personal assistant running on their Windows laptop. "
+        f"{persona.personality()}\n"
         f"Current local date and time: {now:%A %d %B %Y, %I:%M %p}. "
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"
+        f"{remembered}"
         "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         "Rules:\n"
@@ -39,6 +86,19 @@ def _planner_prompt(spoken=False):
         f"- If the user wants something done on the laptop, list the tool calls in order (at most {MAX_ACTIONS}). "
         "Then \"reply\" is one short line about what you're doing. The app reports the real results, so never "
         "claim something already happened.\n"
+        "- Multi-step work: set \"done\": true when these actions finish the request, which is the usual case. "
+        "Set \"done\": false only when you must see these actions' results before choosing the next step (for "
+        "example check_email before replying to the urgent ones, or find files before opening the right one). "
+        "You will then get a [Tool results] message: either return the next actions, or, when the request is "
+        "finished, return no actions and a short spoken summary in \"reply\" (one or two sentences: what was "
+        "done, what failed, and anything the user still has to decide). If a step failed, try another way once "
+        "or explain the problem; never repeat the same failing call.\n"
+        "- Background work: set \"background\": true (and a 3-6 word \"task_title\") when the request will "
+        "take a while and needs nothing on screen from the user meanwhile: long writing, code reviews, "
+        "researching and summarizing, going through mail, or when the user says \"in the background\" or "
+        "\"meanwhile\". Jarvis then keeps listening and reports when it finishes, so \"reply\" says what you "
+        "started. Quick actions, anything needing confirmation and media controls are never background. "
+        "\"What are you working on\" means list_tasks; \"stop/cancel that task\" means cancel_task.\n"
         "- For essays, letters, email bodies or any long writing, do NOT write the text yourself. Pass a clear "
         "instruction in \"write_about\" (or \"about\" for email) and the tool will write it.\n"
         "- \"Open Notepad and write X\" means write_in_notepad. \"Type X\" means type_text into the current window. "
@@ -103,6 +163,23 @@ def _planner_prompt(spoken=False):
         "(for example web_search needs \"query\"). Never do anything the user did not ask for.\n"
         "- If the request is unclear or missing something essential, ask one short question in \"reply\" "
         "with no actions.\n"
+        "- Screen: \"what's on my screen\", \"what does this error say\" mean read_screen. \"Click X\" means "
+        "click_on; \"type X in the Y box\" means fill_in. If a click or fill fails, call list_controls with "
+        "\"done\": false and retry with the real name.\n"
+        "- run_powershell is the last resort when no listed tool fits. For questions about the laptop (IP address, "
+        "Windows version, installed apps, what's using the network), run a read-only command with \"done\": "
+        "false, then answer from its output in plain words; never read raw output aloud. Install apps with "
+        "\"winget install --id <Id> -e\" after finding the Id with \"winget search\". Commands that change "
+        "things ask the user to type CONFIRM, so put a clear \"purpose\".\n"
+        "- \"What's slowing my laptop\", \"what's using memory\" mean top_processes. A frozen app the user wants "
+        "killed means end_process. \"What did I download today\" means recent_files (folder downloads). "
+        "\"Summarize/translate what I copied\" means read_clipboard with \"done\": false, then answer.\n"
+        "- \"Every day/weekday at 9, do X\" or \"each morning, X\" means add_routine with the request in the "
+        "user's words, e.g. \"summarize my mail\".\n"
+        "- Memory: \"remember that X\" means remember. When the user mentions a lasting fact or preference "
+        "(their people, projects, routines, likes; not one-off requests), also call remember with one "
+        "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
+        "Never store passwords, codes or other secrets.\n"
         f"- Address the user as {name} occasionally, not in every reply."
         + ("\n- This request was heard by the microphone, which also picks up other people talking. If it is "
            "clearly not meant for Jarvis (a fragment, filler, or someone talking to another person, e.g. "
@@ -178,18 +255,95 @@ def _fill_missing_query(action, user_text):
         action["args"] = {**action["args"], "query": query or user_text}
 
 
-def handle(user_text, source="typed"):
-    """Plans and runs a request. Returns a string to show and speak ("" = stay quiet), or a ConfirmationRequest."""
+def _wants_more(data):
+    """The plan's "done" flag. Missing means done, so simple one-shot plans keep their old speed."""
+    done = data.get("done", True) if isinstance(data, dict) else True
+    if isinstance(done, str):
+        done = done.strip().lower() not in {"false", "no", "0"}
+    return done is False
+
+
+def _observation(results):
+    lines = []
+    for tool, outcome in results:
+        text = str(outcome or "(no output)")
+        if len(text) > RESULT_CHARS:
+            text = text[:RESULT_CHARS] + " ...(cut)"
+        lines.append(f"- {tool}: {text}")
+    return "[Tool results]\n" + "\n".join(lines) + "\nPlan the next step, or finish with a short summary."
+
+
+def _plan(messages, spoken):
+    """Returns (plan, raw_content, ok)."""
+    content, ok = llm.complete(list(messages), _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS,
+                               json_mode=True, local_prompt=_local_planner_prompt(spoken))
+    if not ok:
+        return None, content, False
+    plan = parse_plan(content)
+    if plan is not None:
+        data = _load_json(content)
+        plan["continue"] = _wants_more(data)
+        background = data.get("background") if isinstance(data, dict) else False
+        plan["background"] = background is True or str(background).strip().lower() == "true"
+        title = data.get("task_title") if isinstance(data, dict) else None
+        plan["task_title"] = title.strip() if isinstance(title, str) and title.strip() else None
+    return plan, content, True
+
+
+def _load_json(text):
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip(), flags=re.IGNORECASE)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    try:
+        return json.loads(cleaned[start:end + 1]) if start != -1 and end > start else None
+    except ValueError:
+        return None
+
+
+class Cancelled(Exception):
+    pass
+
+
+def _run_actions(actions, user_text, steps_left, cancel=None):
+    """Runs actions in order. Returns (results, error, confirmation): results are (tool, outcome) pairs."""
+    results = []
+    for action in actions[:steps_left]:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        _fill_missing_query(action, user_text)
+        print(f"[Agent] {action['tool']} {action['args']}")
+        try:
+            outcome = tools.execute(action["tool"], action["args"])
+        except tools.ToolError as exc:
+            return results, (action["tool"], str(exc)), None
+        if isinstance(outcome, app.ConfirmationRequest):
+            return results, None, outcome
+        results.append((action["tool"], outcome))
+    return results, None, None
+
+
+def handle(user_text, source="typed", allow_background=True):
+    """Plans and runs a request. Returns a string to show and speak ("" = stay quiet), or a ConfirmationRequest.
+
+    Works in rounds: the model plans some actions; if it marked the plan "done": false, it sees the results
+    and plans again (up to MAX_ROUNDS), then finishes with a short summary.
+    """
     spoken = source == "voice"
     messages = [
         *llm.CONVERSATION_HISTORY[-llm.MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": user_text},
     ]
-    content, ok = llm.complete(messages, _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS, json_mode=True)
+    if llm.offline_ai_available() and not llm.is_online():
+        quick = offline.handle(user_text)  # the instant rules first; the local model only when they don't match
+        if quick is not None:
+            if isinstance(quick, str):
+                llm.remember_exchange(user_text, quick)
+            return quick
+    plan, content, ok = _plan(messages, spoken)
     if not ok:
+        if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
+            return _handle_offline(user_text, source, content)
         return content
 
-    plan = parse_plan(content)
     if plan is None:
         # The model answered in plain text instead of JSON: treat it as a normal reply.
         reply = content.strip()
@@ -204,23 +358,90 @@ def handle(user_text, source="typed"):
         llm.remember_exchange(user_text, reply)
         return reply
 
-    results = []
-    for action in plan["actions"]:
-        _fill_missing_query(action, user_text)
-        print(f"[Agent] {action['tool']} {action['args']}")
-        try:
-            outcome = tools.execute(action["tool"], action["args"])
-        except tools.ToolError as exc:
-            results.append(f"I couldn't finish that: {exc}")
-            break
-        if isinstance(outcome, app.ConfirmationRequest):
-            done = " ".join(results)
-            prompt = f"{done} {outcome.prompt}".strip()
-            llm.remember_exchange(user_text, prompt)
-            return app.ConfirmationRequest(outcome.action, outcome.payload, prompt)
-        if outcome:
-            results.append(str(outcome))
+    if allow_background and plan["background"] and not _needs_foreground(plan):
+        return _start_background(plan, content, messages, user_text, spoken)
+    return _execute(plan, content, messages, user_text, spoken)
 
-    summary = " ".join(results) or plan["reply"] or "Done."
+
+def _handle_offline(user_text, source, reason):
+    """No cloud model: run the command with the offline matcher, or keep it until the internet is back."""
+    result = offline.handle(user_text)
+    if result is not None:
+        if isinstance(result, str):
+            llm.remember_exchange(user_text, result)
+        return result
+    if source == "voice" and len(offline.normalise(user_text).split()) < 3:
+        return ""  # likely a fragment or background chatter; without the model, stay quiet
+    if not reason.startswith(llm.OFFLINE_PREFIX) or source == "routine":
+        return reason  # no AI provider configured, or a routine (it runs again next time)
+    return offline.queue_request(user_text, source)
+
+
+FOREGROUND_TOOLS = {"cancel_task", "list_tasks", "power_action", "confirm_delete", "send_pending", "delete_item"}
+
+
+def _needs_foreground(plan):
+    return any(action["tool"] in FOREGROUND_TOOLS for action in plan["actions"])
+
+
+def _start_background(plan, content, messages, user_text, spoken):
+    title = plan.get("task_title") or user_text
+    def work(cancel):
+        try:
+            return _execute(plan, content, list(messages), user_text, spoken, cancel)
+        except Cancelled:
+            return ""
+    try:
+        task = tasks.start(title, work)
+    except RuntimeError as exc:
+        return str(exc)
+    reply = plan["reply"] or "On it."
+    reply = f"{reply.rstrip('.')}. I'll keep listening and tell you when it's done." if "tell you" not in reply else reply
+    print(f"[Agent] Background task {task.id}: {task.title}")
+    llm.remember_exchange(user_text, reply)
+    return reply
+
+
+def _execute(plan, content, messages, user_text, spoken, cancel=None):
+    """Runs the plan in rounds and returns the summary to speak, or a ConfirmationRequest."""
+    said = []  # what the user hears: results of rounds that end the task
+    steps_used = 0
+    for round_number in range(1, MAX_ROUNDS + 1):
+        results, error, confirmation = _run_actions(
+            plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used, cancel)
+        steps_used += len(results) + (1 if error or confirmation else 0)
+        outcomes = [str(outcome) for _, outcome in results if outcome]
+
+        if confirmation is not None:
+            prompt = " ".join([*said, *outcomes, confirmation.prompt]).strip()
+            llm.remember_exchange(user_text, prompt)
+            return app.ConfirmationRequest(confirmation.action, confirmation.payload, prompt)
+
+        keep_going = plan["continue"] and round_number < MAX_ROUNDS and steps_used < MAX_TOTAL_STEPS
+        if not keep_going:
+            said.extend(outcomes)
+            if error:
+                said.append(f"I couldn't finish that: {error[1]}")
+            elif plan["continue"]:
+                said.append("I've stopped there because the task was getting long.")
+            break
+
+        # Let the model look at what happened and decide the next step.
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
+        messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
+        next_plan, content, ok = _plan(messages, spoken)
+        if not ok or next_plan is None:
+            said.extend(outcomes)
+            if error:
+                said.append(f"I couldn't finish that: {error[1]}")
+            break
+        plan = next_plan
+        if not plan["actions"]:
+            said.append(plan["reply"] or " ".join(outcomes) or "Done.")
+            break
+
+    summary = " ".join(part for part in said if part) or plan["reply"] or "Done."
     llm.remember_exchange(user_text, summary)
     return summary

@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from automation import app
+from brain import memory, tasks as background_tasks
 
 IS_WINDOWS = os.name == "nt"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1789,6 +1790,337 @@ def organize_downloads():
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Actions that only run after the user types CONFIRM
+# ---------------------------------------------------------------------------
+CONFIRMED_ACTIONS = {}  # kind -> function(payload) -> sentence
+
+
+def confirmed_action(kind):
+    def register(function):
+        CONFIRMED_ACTIONS[kind] = function
+        return function
+    return register
+
+
+def ask_to_confirm(kind, label, prompt, **payload):
+    """A ConfirmationRequest that runs CONFIRMED_ACTIONS[kind](payload) once the user types CONFIRM."""
+    return app.ConfirmationRequest(
+        action="tool",
+        payload={"kind": kind, "label": label, **payload},
+        prompt=f"{prompt} Type CONFIRM to proceed or CANCEL.",
+    )
+
+
+def run_confirmed(payload):
+    function = CONFIRMED_ACTIONS.get(payload.get("kind"))
+    if function is None:
+        raise ValueError(f"Unsupported confirmation action: {payload.get('kind')}")
+    try:
+        return function(payload)
+    except ToolError as exc:
+        return str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Screen and PowerShell
+# ---------------------------------------------------------------------------
+def _screen_call(function, *args, **kwargs):
+    from automation import screen
+
+    try:
+        return getattr(screen, function)(*args, **kwargs)
+    except screen.ScreenError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def run_powershell(command, purpose=None):
+    from automation import shell
+
+    try:
+        command = shell.check(command)
+        if shell.is_read_only(command):
+            return shell.run(command)
+    except shell.ShellError as exc:
+        raise ToolError(str(exc)) from exc
+    what = f" to {purpose.rstrip('.')}" if purpose else ""
+    return ask_to_confirm("powershell", command, f"I'd like to run this PowerShell command{what}: {command}.",
+                          command=command)
+
+
+@confirmed_action("powershell")
+def _run_confirmed_powershell(payload):
+    from automation import shell
+
+    try:
+        return shell.run(shell.check(payload["command"]))
+    except shell.ShellError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Laptop state, settings, clipboard
+# ---------------------------------------------------------------------------
+def _system_call(function, *args):
+    from automation import system
+
+    try:
+        return getattr(system, function)(*args)
+    except system.SystemError_ as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _on_off(state):
+    key = str(state).strip().lower()
+    if key in {"on", "true", "enable", "enabled", "1", "yes"}:
+        return True
+    if key in {"off", "false", "disable", "disabled", "0", "no"}:
+        return False
+    raise ToolError("Say on or off.")
+
+
+# ---------------------------------------------------------------------------
+# More file actions
+# ---------------------------------------------------------------------------
+TEXT_EXTENSIONS = {".txt", ".md", ".py", ".js", ".ts", ".json", ".csv", ".html", ".css", ".log", ".java", ".c",
+                   ".cpp", ".h", ".cs", ".xml", ".yml", ".yaml", ".ini", ".sql", ".ipynb", ".tex", ".rtf"}
+SKIP_DIRS = {"node_modules", ".git", "__pycache__", "venv", ".venv", "AppData", "$RECYCLE.BIN"}
+KIND_EXTENSIONS = {
+    "pdf": {".pdf"}, "image": {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp"},
+    "video": {".mp4", ".mkv", ".mov", ".avi", ".webm"}, "music": {".mp3", ".wav", ".flac", ".m4a"},
+    "document": {".doc", ".docx", ".pdf", ".txt", ".md", ".pptx", ".ppt", ".xlsx", ".xls", ".odt"},
+    "zip": {".zip", ".rar", ".7z"}, "installer": {".exe", ".msi"},
+}
+
+
+def _walk_files(roots, max_files=5000, max_depth=4):
+    seen = 0
+    for root in roots:
+        root = Path(root)
+        if not root.is_dir():
+            continue
+        base_depth = len(root.parts)
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            if len(Path(folder).parts) - base_depth >= max_depth:
+                dirs[:] = []
+            for name in files:
+                seen += 1
+                if seen > max_files:
+                    return
+                yield Path(folder) / name
+
+
+def _default_roots(folder=None):
+    if folder:
+        return [_resolve_folder(folder)]
+    folders = _standard_folders()
+    return [folders[k] for k in ("desktop", "downloads", "documents", "pictures", "videos", "music")]
+
+
+def rename_item(name, new_name):
+    source = _find_one(name)
+    _check_safe_to_change(source)
+    new_name = re.sub(r'[<>:"/\\|?*]+', "", str(new_name or "")).strip()
+    if not new_name:
+        raise ToolError("What should the new name be?")
+    if source.is_file() and not Path(new_name).suffix:
+        new_name += source.suffix
+    target = source.with_name(new_name)
+    if target.exists():
+        raise ToolError(f"There's already something called {new_name} there.")
+    source.rename(target)
+    if app.LAST_CREATED_FILE is not None and Path(app.LAST_CREATED_FILE) == source:
+        app.remember_last_file(target)
+    return f"Renamed {source.name} to {target.name}."
+
+
+def zip_item(name):
+    import shutil
+
+    source = _find_one(name)
+    archive = _unique_path(source.with_name(source.name + ".zip"))
+    if source.is_dir():
+        made = shutil.make_archive(str(archive.with_suffix("")), "zip", root_dir=source.parent, base_dir=source.name)
+    else:
+        import zipfile
+
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            bundle.write(source, source.name)
+        made = archive
+    return f"Zipped {source.name} into {Path(made).name}."
+
+
+def unzip_item(name, folder=None):
+    import zipfile
+
+    source = _find_one(name, kind="file")
+    if source.suffix.lower() != ".zip":
+        raise ToolError(f"{source.name} isn't a zip file.")
+    target = _resolve_folder(folder) if folder else _unique_path(source.with_suffix(""))
+    try:
+        with zipfile.ZipFile(source) as bundle:
+            for member in bundle.namelist():  # refuse paths that escape the target folder
+                if not (target / member).resolve().is_relative_to(target.resolve()):
+                    raise ToolError("That zip has unsafe file paths, so I didn't extract it.")
+            bundle.extractall(target)
+    except zipfile.BadZipFile as exc:
+        raise ToolError(f"{source.name} is damaged or not really a zip.") from exc
+    _set_current_folder(target)
+    return f"Extracted {source.name} into {target.name}."
+
+
+def recent_files(days=1, kind=None, folder=None):
+    days = max(0.04, min(float(days or 1), 60))
+    since = time.time() - days * 86400
+    extensions = KIND_EXTENSIONS.get(str(kind or "").lower().rstrip("s"))
+    found = []
+    for path in _walk_files(_default_roots(folder)):
+        try:
+            modified = path.stat().st_mtime
+        except OSError:
+            continue
+        if modified >= since and (not extensions or path.suffix.lower() in extensions):
+            found.append((modified, path))
+    found.sort(reverse=True)
+    span = "today" if days <= 1 else f"in the last {days:g} days"
+    if not found:
+        return f"No {kind + ' ' if kind else ''}files changed {span}."
+    names = ", ".join(f"{path.name} ({_where(path)})" for _, path in found[:10])
+    more = f" and {len(found) - 10} more" if len(found) > 10 else ""
+    return f"{len(found)} file{'s' if len(found) != 1 else ''} {span}: {names}{more}."
+
+
+def search_in_files(text, folder=None):
+    wanted = str(text or "").strip().lower()
+    if len(wanted) < 3:
+        raise ToolError("Tell me a few words to search for.")
+    hits = []
+    for path in _walk_files(_default_roots(folder), max_files=4000):
+        if path.suffix.lower() not in TEXT_EXTENSIONS or path.name.startswith(".env"):
+            continue
+        try:
+            if path.stat().st_size > 2_000_000:
+                continue
+            content = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        index = content.lower().find(wanted)
+        if index != -1:
+            snippet = " ".join(content[max(0, index - 60): index + len(wanted) + 60].split())
+            hits.append(f"{path.name} ({_where(path)}): ...{snippet}...")
+            if len(hits) >= 8:
+                break
+    if not hits:
+        return f"No text files mention {text}."
+    return f"Found {text} in: " + " | ".join(hits)
+
+
+def _temp_files():
+    import tempfile
+
+    root = Path(tempfile.gettempdir())
+    return [p for p in root.iterdir()] if root.is_dir() else []
+
+
+def clean_temp_files():
+    entries = _temp_files()
+    size = 0
+    for path in _walk_files([Path(os.getenv("TEMP") or "/nonexistent")], max_files=50000, max_depth=8):
+        try:
+            size += path.stat().st_size
+        except OSError:
+            pass
+    if not entries:
+        return "Your temp folder is already empty."
+    return ask_to_confirm("clean_temp", f"{len(entries)} items",
+                          f"I'll delete {len(entries)} items ({size / 1024 ** 2:.0f} MB) from your temp folder. "
+                          "Files in use are skipped.")
+
+
+@confirmed_action("clean_temp")
+def _run_clean_temp(_payload):
+    import shutil
+
+    removed = 0
+    for path in _temp_files():
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return f"Cleaned up {removed} temp items."
+
+
+def empty_recycle_bin():
+    _require_windows("Emptying the Recycle Bin")
+    return ask_to_confirm("empty_recycle_bin", "Recycle Bin",
+                          "Emptying the Recycle Bin deletes those files for good.")
+
+
+@confirmed_action("empty_recycle_bin")
+def _run_empty_recycle_bin(_payload):
+    result = ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x7)  # no confirm, progress or sound
+    if result not in (0, -2147418113):  # S_OK, or E_UNEXPECTED when it's already empty
+        raise ToolError("Windows couldn't empty the Recycle Bin.")
+    return "Emptied the Recycle Bin."
+
+
+def end_process(name):
+    """Force-ends every process of an app, after a typed CONFIRM."""
+    import psutil
+
+    wanted = str(name or "").strip().lower().removesuffix(".exe")
+    if not wanted:
+        raise ToolError("Which app should I end?")
+    matches = sorted({(p.info["name"] or "") for p in psutil.process_iter(["name"])
+                      if wanted in (p.info["name"] or "").lower().removesuffix(".exe")})
+    if not matches:
+        raise ToolError(f"Nothing called {name} is running.")
+    if any(m.lower() in {"csrss.exe", "winlogon.exe", "lsass.exe", "services.exe", "smss.exe", "wininit.exe",
+                         "svchost.exe", "explorer.exe", "system"} for m in matches):
+        raise ToolError("That's part of Windows itself, so I won't end it.")
+    return ask_to_confirm("end_process", ", ".join(matches),
+                          f"I'll force-end {', '.join(matches)}. Unsaved work in it will be lost.", names=matches)
+
+
+@confirmed_action("end_process")
+def _run_end_process(payload):
+    import psutil
+
+    ended = 0
+    for process in psutil.process_iter(["name"]):
+        if process.info["name"] in payload["names"]:
+            try:
+                process.kill()
+                ended += 1
+            except psutil.Error:
+                continue
+    return f"Ended {ended} process{'es' if ended != 1 else ''}."
+
+
+# ---------------------------------------------------------------------------
+# Routines (recurring jobs)
+# ---------------------------------------------------------------------------
+def _routine_call(function, *args):
+    from brain import routines
+
+    try:
+        return getattr(routines, function)(*args)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _memory_call(function, *args):
+    try:
+        return function(*args)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class Tool:
     function: object
@@ -1928,12 +2260,103 @@ TOOLS = {
     "read_latest_note": Tool(lambda: app.read_latest_note(), "Read the most recent note."),
     "get_time": Tool(lambda: app.get_current_time_report(), "Tell the current time and date."),
     "system_status": Tool(lambda: app.get_hardware_metrics(), "Report CPU, RAM and battery."),
+    "read_screen": Tool(lambda question=None: _screen_call("look", question),
+                        "Look at the screen and answer a question about it (what's open, what an error says, "
+                        "what's in a picture).", {"question": _p("str", False, "what the user wants to know")}),
+    "list_controls": Tool(lambda window=None: _screen_call("describe", window),
+                          "List the buttons, boxes and links in the window in front (or a named window). Use "
+                          "before click_on/fill_in when unsure of the exact names.",
+                          {"window": _p("str", False, "part of the window title")}),
+    "click_on": Tool(lambda target, window=None: _screen_call("click", target, window),
+                     "Click a button, link, tab or menu item by its visible name in the window in front.",
+                     {"target": _p("str", True, "the name on the button/link, e.g. 'Submit'"),
+                      "window": _p("str", False, "part of the window title, if not the one in front")}),
+    "fill_in": Tool(lambda text, field=None, window=None, press_enter=False:
+                    _screen_call("fill", field, text, window, press_enter),
+                    "Type text into a named box (search box, name field) in the window in front.",
+                    {"text": _p("str", True, "what to type"),
+                     "field": _p("str", False, "the box's name or label; leave out if there's only one box"),
+                     "window": _p("str", False, "part of the window title"),
+                     "press_enter": _p("bool", False, "true to press Enter afterwards")}),
+    "run_powershell": Tool(run_powershell,
+                           "Run a PowerShell command when no other tool fits (system info, winget installs, "
+                           "settings). Read-only commands run at once; anything that changes the laptop asks "
+                           "the user to type CONFIRM.",
+                           {"command": _p("str", True, "one PowerShell command"),
+                            "purpose": _p("str", False, "what it does, in plain words")}),
+    "top_processes": Tool(lambda by="cpu", count=5: _system_call("top_processes", by, count),
+                          "Say which apps use the most CPU or memory ('what's slowing my laptop').",
+                          {"by": _p("str", False, "cpu or memory"), "count": _p("int", False, "how many, default 5")}),
+    "end_process": Tool(end_process, "Force-end a stuck app's processes (asks the user to type CONFIRM). Prefer "
+                        "close_app unless the app is frozen or the user says end/kill the process.",
+                        {"name": _p("str", True, "app or process name")}),
+    "disk_space": Tool(lambda: _system_call("disk_space"), "Say how much free space each drive has."),
+    "network_info": Tool(lambda: _system_call("network_info"), "Say the Wi-Fi network, signal and IP address."),
+    "set_dark_mode": Tool(lambda state: _system_call("set_dark_mode", _on_off(state)),
+                          "Turn Windows dark mode on or off.", {"state": _p("str", True, "on or off")}),
+    "set_wireless": Tool(lambda device, state: _system_call("set_radio", device, _on_off(state)),
+                         "Turn Wi-Fi or Bluetooth on or off.",
+                         {"device": _p("str", True, "wifi or bluetooth"), "state": _p("str", True, "on or off")}),
+    "read_clipboard": Tool(lambda: _system_call("read_clipboard"),
+                           "Get the text the user copied (to read, summarize, translate or use it)."),
+    "copy_to_clipboard": Tool(lambda text: _system_call("copy_to_clipboard", text), "Copy text to the clipboard.",
+                              {"text": _p("str", True, "the exact text")}),
+    "rename_item": Tool(rename_item, "Rename a file or folder.",
+                        {"name": _p("str", True, "current name, or 'it' for the last file Jarvis wrote"),
+                         "new_name": _p("str", True, "new name (extension kept if left out)")}),
+    "zip_item": Tool(zip_item, "Compress a file or folder into a .zip next to it.",
+                     {"name": _p("str", True, "file or folder name")}),
+    "unzip_item": Tool(unzip_item, "Extract a .zip file.",
+                       {"name": _p("str", True, "zip file name"),
+                        "folder": _p("str", False, "where to extract; default a new folder next to it")}),
+    "recent_files": Tool(recent_files, "List files added or changed recently ('what did I download today', "
+                         "'PDFs from this week').",
+                         {"days": _p("number", False, "how many days back, default 1"),
+                          "kind": _p("str", False, "pdf, image, video, music, document, zip or installer"),
+                          "folder": _p("str", False, "only this folder, e.g. downloads")}),
+    "search_in_files": Tool(search_in_files, "Find text files that contain some words.",
+                            {"text": _p("str", True, "words to look for"),
+                             "folder": _p("str", False, "only this folder")}),
+    "clean_temp_files": Tool(clean_temp_files, "Delete temporary files to free space (asks to type CONFIRM)."),
+    "empty_recycle_bin": Tool(empty_recycle_bin, "Empty the Recycle Bin (asks to type CONFIRM)."),
+    "add_routine": Tool(lambda request, time, days="every day": _routine_call("add", request, time, days),
+                        "Make Jarvis do something on a schedule, e.g. summarize mail every weekday at 9.",
+                        {"request": _p("str", True, "what to do, as the user would say it, e.g. 'summarize my mail'"),
+                         "time": _p("str", True, "HH:MM, 24-hour"),
+                         "days": _p("str", False, "'every day', 'weekdays', 'weekends' or days like 'mon, thu'")}),
+    "list_routines": Tool(lambda: _routine_call("describe"), "Say which routines are scheduled."),
+    "remove_routine": Tool(lambda which: _routine_call("remove", which), "Delete a routine.",
+                           {"which": _p("str", True, "routine number or words from it, or 'all'")}),
+    "list_tasks": Tool(lambda: background_tasks.describe(), "Say which background tasks Jarvis is working on."),
+    "cancel_task": Tool(lambda which=None: background_tasks.cancel(which),
+                        "Stop a background task.",
+                        {"which": _p("str", False, "task number or words from its title; leave out for the latest, "
+                                     "'all' for every task")}),
+    "remember": Tool(lambda fact: _memory_call(memory.remember, fact),
+                     "Save a lasting fact about the user, their people, projects or preferences to long-term memory.",
+                     {"fact": _p("str", True, "one self-contained sentence, e.g. 'Sarthak's sister is Priya'")}),
+    "forget": Tool(lambda about: _memory_call(memory.forget, about),
+                   "Delete remembered facts that mention something (or 'everything').",
+                   {"about": _p("str", True, "words the facts contain, e.g. 'Priya'")}),
+    "recall": Tool(lambda about=None: memory.recall(about),
+                   "Say what Jarvis remembers about the user, or about one topic.",
+                   {"about": _p("str", False, "topic, leave out for everything")}),
 }
 
 
-def describe_tools():
+# Tools that can't work without the internet; the offline (local model) planner doesn't see them.
+ONLINE_ONLY_TOOLS = {
+    "spotify_play", "open_website", "web_search", "youtube_play", "youtube_search", "draft_email", "check_email",
+    "reply_to_email", "send_pending", "schedule_event", "get_schedule", "whatsapp_message", "private_browse",
+    "close_tab", "set_availability", "review_code",
+}
+
+
+def describe_tools(names=None):
     lines = []
     for name, tool in TOOLS.items():
+        if names is not None and name not in names:
+            continue
         if tool.params:
             args = ", ".join(
                 f"{arg} ({kind}{', required' if required else ''}: {hint})"
@@ -1943,6 +2366,10 @@ def describe_tools():
             args = "no args"
         lines.append(f"- {name}: {tool.description} Args: {args}")
     return "\n".join(lines)
+
+
+def offline_tool_names():
+    return [name for name in TOOLS if name not in ONLINE_ONLY_TOOLS]
 
 
 def _coerce(value, kind):

@@ -17,16 +17,36 @@ volume, camera and more.
 
 - **Talk normally.** Whisper speech recognition runs locally; say "Jarvis" once and keep talking for a few
   minutes without repeating it. Background chatter is ignored.
-- **51 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
-  validated before anything runs. Common commands ("open camera", "volume 40") skip the LLM entirely.
-- **Works online and offline.** Gemini API when online, a backup Gemini model when it's busy, and a local
-  Ollama model (Qwen2.5-7B) when there's no internet.
+- **79 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
+  validated before anything runs. For multi-step jobs it looks at each round's results and plans the next
+  step ("check my mail and reply to anything urgent"), then gives a short spoken summary. Common commands
+  ("open camera", "volume 40") skip the LLM entirely.
+- **Works like a coordinator.** Long jobs ("review my code in the background") run as background tasks
+  while Jarvis keeps listening; ask "what are you working on?" or "cancel that". Results are announced
+  together when they finish, or held until you're back if you're away.
+- **Handles the whole laptop.** Reads the screen and clicks buttons or fills boxes in any app ("click
+  Submit", "what does this error say?"), runs PowerShell when no tool fits (read-only commands run at once,
+  anything that changes the laptop needs a typed CONFIRM), shows what's slowing the laptop, toggles Wi-Fi,
+  Bluetooth and dark mode, renames/zips/unzips files, finds recent files or files by their text, uses the
+  clipboard, and runs routines like "summarize my mail every weekday at 9".
+- **A mini Claude.** One personality across online, offline and chat: direct, warm, honest about what
+  failed, asks only when it matters, and always checks before risky steps.
+- **Remembers you, online and offline.** "Remember that my sister is Priya" (or facts it picks up on its own)
+  go into `jarvis_memory.json`, which every prompt sees (cloud, local Gemma and plain chat) and the offline
+  rules read and write. Recent conversation is kept in `jarvis_history.json`, so it survives restarts. "What do you know about me?", "forget Priya".
+- **Works online and offline.** Gemini API when online, with a backup Gemini model when it's busy. Offline,
+  speech recognition (Whisper) stays local and requests go through three layers: instant built-in rules
+  for common commands ("turn off Wi-Fi and set brightness to 30", "what's slowing my laptop"), then
+  Google's **Gemma 4** running locally through Ollama for anything else (it can also read screenshots),
+  and finally a queue that runs the request when the internet is back. The Gemma size is picked from
+  your RAM/GPU (e4b, 12b or 26b) unless you set `JARVIS_LOCAL_MODEL`. Jarvis also switches to the offline
+  Windows voice without waiting on network timeouts.
 - **Fast.** Typical command response cut from **15.7 s to 4.8 s** and the wake reply from **6.2 s to 2.3 s**
   (local speech-to-text, LLM-free quick commands, sentence-by-sentence neural speech).
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 166 automated tests.
+- **Tested.** 243 automated tests.
 
 ## What it can do
 
@@ -53,8 +73,10 @@ flowchart LR
     Lock --> Quick{Quick command?}
     Quick -- yes --> Tools
     Quick -- no --> Agent[LLM agent: JSON plan]
-    Agent <--> LLM[Gemini API / backup model / Ollama offline]
-    Agent --> Tools[51 tools: apps, files, mail, calendar, media, system]
+    Agent <--> LLM[Gemini API / backup model]
+    Agent -- offline --> Offline[Offline rules, then local Gemma 4, then queue]
+    Offline --> Tools
+    Agent --> Tools[79 tools: apps, files, mail, calendar, media, system]
     Tools --> TTS[Neural text-to-speech]
     TTS --> Speaker[Speaker]
     Mail[Mail watcher] --> TTS
@@ -71,13 +93,14 @@ flowchart LR
 
 ## Tech stack
 
-Python · Gemini API · Ollama (Qwen2.5-7B) · faster-whisper · Vosk · edge-tts · Tkinter · Win32 API (ctypes) ·
+Python · Gemini API · Ollama (Gemma 4) · faster-whisper · Vosk · edge-tts · Tkinter · Win32 API (ctypes) ·
 IMAP/SMTP · iCalendar · OpenCV · psutil
 
 ## Setup (Windows 10/11)
 
-1. Install **Python 3.11+** and, for offline mode, **[Ollama](https://ollama.com)** with
-   `ollama pull qwen2.5:7b-instruct`.
+1. Install **Python 3.11+**. For offline AI, install **[Ollama](https://ollama.com)** and pull the Gemma 4
+   size for your laptop: `ollama pull gemma4:e4b` (8 GB RAM), `gemma4:12b` (16 GB RAM or 8 GB+ GPU) or
+   `gemma4:26b` (32 GB RAM or 16 GB+ GPU). `python jarvis_check.py` tells you which one Jarvis picked.
 2. Clone and install:
    ```powershell
    git clone https://github.com/<your-username>/jarvis-assistant.git
@@ -111,7 +134,7 @@ Run the tests with `python -m unittest discover tests`.
 - `.env` and `contacts.json` stay on your computer and are excluded by `.gitignore`. Only a salted hash of
   the password is stored.
 - Speech recognition runs locally. Commands, mail summaries and code you ask about are sent to the Gemini
-  API when online, or stay on your laptop with Ollama offline.
+  API. Offline commands and the local Gemma model run entirely on your laptop.
 - Jarvis never reads `.env` files, keys or files named like passwords, secrets or tokens.
 
 ## Limitations
