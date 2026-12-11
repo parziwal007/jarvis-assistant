@@ -131,6 +131,11 @@ def _planner_prompt(spoken=False):
         "false, then answer from its output in plain words; never read raw output aloud. Install apps with "
         "\"winget install --id <Id> -e\" after finding the Id with \"winget search\". Commands that change "
         "things ask the user to type CONFIRM, so put a clear \"purpose\".\n"
+        "- \"What's slowing my laptop\", \"what's using memory\" mean top_processes. A frozen app the user wants "
+        "killed means end_process. \"What did I download today\" means recent_files (folder downloads). "
+        "\"Summarize/translate what I copied\" means read_clipboard with \"done\": false, then answer.\n"
+        "- \"Every day/weekday at 9, do X\" or \"each morning, X\" means add_routine with the request in the "
+        "user's words, e.g. \"summarize my mail\".\n"
         "- Memory: \"remember that X\" means remember. When the user mentions a lasting fact or preference "
         "(their people, projects, routines, likes; not one-off requests), also call remember with one "
         "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
@@ -275,7 +280,7 @@ def _run_actions(actions, user_text, steps_left, cancel=None):
     return results, None, None
 
 
-def handle(user_text, source="typed"):
+def handle(user_text, source="typed", allow_background=True):
     """Plans and runs a request. Returns a string to show and speak ("" = stay quiet), or a ConfirmationRequest.
 
     Works in rounds: the model plans some actions; if it marked the plan "done": false, it sees the results
@@ -304,7 +309,7 @@ def handle(user_text, source="typed"):
         llm.remember_exchange(user_text, reply)
         return reply
 
-    if plan["background"] and not _needs_foreground(plan):
+    if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
     return _execute(plan, content, messages, user_text, spoken)
 

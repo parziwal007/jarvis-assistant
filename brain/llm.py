@@ -53,7 +53,7 @@ def _int_env(name, default):
 # which produced empty or cut-off replies. Override with JARVIS_MAX_TOKENS if needed.
 CHAT_MAX_TOKENS = _int_env("JARVIS_MAX_TOKENS", 1024)
 LONG_TEXT_MAX_TOKENS = _int_env("JARVIS_LONG_TEXT_MAX_TOKENS", 2048)
-OLLAMA_CONTEXT_TOKENS = _int_env("JARVIS_OLLAMA_CONTEXT", 8192)
+OLLAMA_CONTEXT_TOKENS = _int_env("JARVIS_OLLAMA_CONTEXT", 12288)
 SYSTEM_PROMPT = (
     "You are Jarvis, a capable personal desktop assistant. Be confident, clear, warm, and "
     "practical, with subtle wit when appropriate. Address the user as Sarthak. Listen to the "

@@ -267,6 +267,12 @@ class JarvisWindow:
             from brain import tasks
 
             tasks.configure(self.notify, presence.is_away)
+            from brain import agent, routines
+
+            def run_routine(request):
+                tasks.start(f"Routine: {request}", lambda cancel: agent.handle(request, "routine", allow_background=False))
+
+            routines.start(run_routine)
             restored = tools.restore_reminders()
             if restored:
                 print(f"[Schedule] Restored {restored} reminder(s) for upcoming events.")
