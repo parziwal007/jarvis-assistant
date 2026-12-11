@@ -435,6 +435,15 @@ class JarvisApp:
             return
         self._closed = True
         self.running = False
+        try:  # go quiet at once; shutting down (unloading the local model) can take a few seconds
+            stop = getattr(self.speak, "stop", None)
+            if stop is None:
+                from mouth import speaker
+
+                stop = speaker.stop
+            stop()
+        except Exception:
+            pass
         try:
             from brain import agent
 

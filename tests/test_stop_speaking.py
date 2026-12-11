@@ -54,6 +54,17 @@ class StopSpeakingTests(unittest.TestCase):
         app.submit("stop")
         self.assertEqual(app.commands.get_nowait(), ("typed", "stop"))
 
+    def test_closing_the_window_silences_speech(self):
+        stops = []
+
+        def speak(text):
+            pass
+
+        speak.stop = lambda: stops.append(True)
+        app = webview_ui.JarvisApp(lambda text, source: ("", False), listener=None, speak=speak)
+        app.close(destroy=False)
+        self.assertEqual(stops, [True])
+
 
 if __name__ == "__main__":
     unittest.main()
