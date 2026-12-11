@@ -263,6 +263,10 @@ class JarvisWindow:
             from automation import tools
 
             tools.set_notifier(self.notify)
+            from automation import presence
+            from brain import tasks
+
+            tasks.configure(self.notify, presence.is_away)
             restored = tools.restore_reminders()
             if restored:
                 print(f"[Schedule] Restored {restored} reminder(s) for upcoming events.")

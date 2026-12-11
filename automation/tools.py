@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import quote, urlparse
 
 from automation import app
-from brain import memory
+from brain import memory, tasks as background_tasks
 
 IS_WINDOWS = os.name == "nt"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1936,6 +1936,11 @@ TOOLS = {
     "read_latest_note": Tool(lambda: app.read_latest_note(), "Read the most recent note."),
     "get_time": Tool(lambda: app.get_current_time_report(), "Tell the current time and date."),
     "system_status": Tool(lambda: app.get_hardware_metrics(), "Report CPU, RAM and battery."),
+    "list_tasks": Tool(lambda: background_tasks.describe(), "Say which background tasks Jarvis is working on."),
+    "cancel_task": Tool(lambda which=None: background_tasks.cancel(which),
+                        "Stop a background task.",
+                        {"which": _p("str", False, "task number or words from its title; leave out for the latest, "
+                                     "'all' for every task")}),
     "remember": Tool(lambda fact: _memory_call(memory.remember, fact),
                      "Save a lasting fact about the user, their people, projects or preferences to long-term memory.",
                      {"fact": _p("str", True, "one self-contained sentence, e.g. 'Sarthak's sister is Priya'")}),

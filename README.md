@@ -17,8 +17,14 @@ volume, camera and more.
 
 - **Talk normally.** Whisper speech recognition runs locally; say "Jarvis" once and keep talking for a few
   minutes without repeating it. Background chatter is ignored.
-- **51 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
-  validated before anything runs. Common commands ("open camera", "volume 40") skip the LLM entirely.
+- **56 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
+  validated before anything runs. For multi-step jobs it looks at each round's results and plans the next
+  step ("check my mail and reply to anything urgent"), then gives a short spoken summary.
+- **Works like a coordinator.** Long jobs ("review my code in the background") run as background tasks
+  while Jarvis keeps listening; ask "what are you working on?" or "cancel that". Results are announced
+  together when they finish, or held until you're back if you're away.
+- **Remembers you.** "Remember that my sister is Priya" (or facts it picks up on its own) go into
+  `jarvis_memory.json`, which the planner sees on every request. "What do you know about me?", "forget Priya". Common commands ("open camera", "volume 40") skip the LLM entirely.
 - **Works online and offline.** Gemini API when online, a backup Gemini model when it's busy, and a local
   Ollama model (Qwen2.5-7B) when there's no internet.
 - **Fast.** Typical command response cut from **15.7 s to 4.8 s** and the wake reply from **6.2 s to 2.3 s**
@@ -26,7 +32,7 @@ volume, camera and more.
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 166 automated tests.
+- **Tested.** 187 automated tests.
 
 ## What it can do
 
@@ -54,7 +60,7 @@ flowchart LR
     Quick -- yes --> Tools
     Quick -- no --> Agent[LLM agent: JSON plan]
     Agent <--> LLM[Gemini API / backup model / Ollama offline]
-    Agent --> Tools[51 tools: apps, files, mail, calendar, media, system]
+    Agent --> Tools[56 tools: apps, files, mail, calendar, media, system]
     Tools --> TTS[Neural text-to-speech]
     TTS --> Speaker[Speaker]
     Mail[Mail watcher] --> TTS

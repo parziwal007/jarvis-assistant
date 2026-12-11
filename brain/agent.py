@@ -11,7 +11,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory
+from brain import llm, memory, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -53,6 +53,12 @@ def _planner_prompt(spoken=False):
         "finished, return no actions and a short spoken summary in \"reply\" (one or two sentences: what was "
         "done, what failed, and anything the user still has to decide). If a step failed, try another way once "
         "or explain the problem; never repeat the same failing call.\n"
+        "- Background work: set \"background\": true (and a 3-6 word \"task_title\") when the request will "
+        "take a while and needs nothing on screen from the user meanwhile: long writing, code reviews, "
+        "researching and summarizing, going through mail, or when the user says \"in the background\" or "
+        "\"meanwhile\". Jarvis then keeps listening and reports when it finishes, so \"reply\" says what you "
+        "started. Quick actions, anything needing confirmation and media controls are never background. "
+        "\"What are you working on\" means list_tasks; \"stop/cancel that task\" means cancel_task.\n"
         "- For essays, letters, email bodies or any long writing, do NOT write the text yourself. Pass a clear "
         "instruction in \"write_about\" (or \"about\" for email) and the tool will write it.\n"
         "- \"Open Notepad and write X\" means write_in_notepad. \"Type X\" means type_text into the current window. "
@@ -221,7 +227,12 @@ def _plan(messages, spoken):
         return None, content, False
     plan = parse_plan(content)
     if plan is not None:
-        plan["continue"] = _wants_more(_load_json(content))
+        data = _load_json(content)
+        plan["continue"] = _wants_more(data)
+        background = data.get("background") if isinstance(data, dict) else False
+        plan["background"] = background is True or str(background).strip().lower() == "true"
+        title = data.get("task_title") if isinstance(data, dict) else None
+        plan["task_title"] = title.strip() if isinstance(title, str) and title.strip() else None
     return plan, content, True
 
 
@@ -234,10 +245,16 @@ def _load_json(text):
         return None
 
 
-def _run_actions(actions, user_text, steps_left):
+class Cancelled(Exception):
+    pass
+
+
+def _run_actions(actions, user_text, steps_left, cancel=None):
     """Runs actions in order. Returns (results, error, confirmation): results are (tool, outcome) pairs."""
     results = []
     for action in actions[:steps_left]:
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         _fill_missing_query(action, user_text)
         print(f"[Agent] {action['tool']} {action['args']}")
         try:
@@ -279,10 +296,43 @@ def handle(user_text, source="typed"):
         llm.remember_exchange(user_text, reply)
         return reply
 
+    if plan["background"] and not _needs_foreground(plan):
+        return _start_background(plan, content, messages, user_text, spoken)
+    return _execute(plan, content, messages, user_text, spoken)
+
+
+FOREGROUND_TOOLS = {"cancel_task", "list_tasks", "power_action", "confirm_delete", "send_pending", "delete_item"}
+
+
+def _needs_foreground(plan):
+    return any(action["tool"] in FOREGROUND_TOOLS for action in plan["actions"])
+
+
+def _start_background(plan, content, messages, user_text, spoken):
+    title = plan.get("task_title") or user_text
+    def work(cancel):
+        try:
+            return _execute(plan, content, list(messages), user_text, spoken, cancel)
+        except Cancelled:
+            return ""
+    try:
+        task = tasks.start(title, work)
+    except RuntimeError as exc:
+        return str(exc)
+    reply = plan["reply"] or "On it."
+    reply = f"{reply.rstrip('.')}. I'll keep listening and tell you when it's done." if "tell you" not in reply else reply
+    print(f"[Agent] Background task {task.id}: {task.title}")
+    llm.remember_exchange(user_text, reply)
+    return reply
+
+
+def _execute(plan, content, messages, user_text, spoken, cancel=None):
+    """Runs the plan in rounds and returns the summary to speak, or a ConfirmationRequest."""
     said = []  # what the user hears: results of rounds that end the task
     steps_used = 0
     for round_number in range(1, MAX_ROUNDS + 1):
-        results, error, confirmation = _run_actions(plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used)
+        results, error, confirmation = _run_actions(
+            plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used, cancel)
         steps_used += len(results) + (1 if error or confirmation else 0)
         outcomes = [str(outcome) for _, outcome in results if outcome]
 
@@ -301,6 +351,8 @@ def handle(user_text, source="typed"):
             break
 
         # Let the model look at what happened and decide the next step.
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
         messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
         next_plan, content, ok = _plan(messages, spoken)
