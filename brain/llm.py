@@ -9,6 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import closing
+from pathlib import Path
 
 from brain import local_model
 
@@ -214,12 +215,48 @@ def _cache_response(key, response):
         logger.warning("Could not write the Jarvis response cache: %s", exc)
 
 
+def _chat_prompt():
+    try:
+        from brain import persona
+
+        return persona.chat_prompt()
+    except Exception:  # never let a memory/persona problem stop a reply
+        return SYSTEM_PROMPT
+
+
+_history_path = None  # set by keep_history_between_runs(); tests leave it off
+
+
+def keep_history_between_runs(path=None):
+    """Loads the last conversation turns saved by the previous run and saves new ones as they happen."""
+    global _history_path
+    _history_path = Path(path) if path else Path(__file__).resolve().parent.parent / "jarvis_history.json"
+    try:
+        saved = json.loads(_history_path.read_text(encoding="utf-8"))
+        turns = [t for t in saved if isinstance(t, dict) and t.get("role") in {"user", "assistant"}
+                 and isinstance(t.get("content"), str)]
+        CONVERSATION_HISTORY[:] = turns[-MAX_HISTORY_MESSAGES:]
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _save_history():
+    if _history_path is None:
+        return
+    try:
+        _history_path.write_text(json.dumps(CONVERSATION_HISTORY[-MAX_HISTORY_MESSAGES:], ensure_ascii=False),
+                                 encoding="utf-8")
+    except OSError as exc:
+        logger.warning("Couldn't save conversation history: %s", exc)
+
+
 def _record_response(user_query, content):
     CONVERSATION_HISTORY.extend([
         {"role": "user", "content": user_query},
         {"role": "assistant", "content": content},
     ])
     del CONVERSATION_HISTORY[:-MAX_HISTORY_MESSAGES]
+    _save_history()
 
 
 def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=False, model=None):
@@ -355,9 +392,9 @@ def brain(user_query):
             content = _get_cached_response(key)
             if content is None:
                 if provider == "gemini":
-                    model_name, content = _request_gemini(messages)
+                    model_name, content = _request_gemini(messages, _chat_prompt())
                 else:
-                    model_name, content = _request_openai_compatible(provider, messages)
+                    model_name, content = _request_openai_compatible(provider, messages, _chat_prompt())
                 key = _cache_key(provider, model_name, messages)
                 _cache_response(key, content)
             print(f"[LLM] Online mode: answered by {provider} ({model_name})")
@@ -368,7 +405,7 @@ def brain(user_query):
 
     if local_model.available():
         try:
-            content = local_model.chat(messages, SYSTEM_PROMPT, CHAT_MAX_TOKENS)
+            content = local_model.chat(messages, _chat_prompt(), CHAT_MAX_TOKENS)
             _record_response(user_query, content)
             return content
         except local_model.LocalModelError as exc:

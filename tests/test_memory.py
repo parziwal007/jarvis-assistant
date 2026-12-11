@@ -53,3 +53,45 @@ class MemoryTests(unittest.TestCase):
     def test_corrupt_file_reads_as_empty(self):
         self.path.write_text("{not json", encoding="utf-8")
         self.assertEqual(memory.load(), [])
+
+
+class MemoryEverywhereTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {"JARVIS_MEMORY_FILE": str(Path(self.folder.name) / "m.json")})
+        self.env.start()
+
+    def tearDown(self):
+        from brain import llm
+
+        llm._history_path = None
+        llm.CONVERSATION_HISTORY.clear()
+        self.env.stop()
+        self.folder.cleanup()
+
+    def test_facts_reach_cloud_local_and_chat_prompts(self):
+        from brain import persona
+
+        memory.remember("Sarthak studies at VIT")
+        self.assertIn("Sarthak studies at VIT", agent._planner_prompt())
+        self.assertIn("Sarthak studies at VIT", agent._local_planner_prompt())
+        self.assertIn("Sarthak studies at VIT", persona.chat_prompt())
+        self.assertIn("mini Claude", agent._local_planner_prompt())
+
+    def test_offline_rules_read_and_write_the_same_memory(self):
+        from brain import offline
+
+        self.assertIn("remember", offline.handle("remember that my exam is on friday"))
+        self.assertIn("exam is on friday", offline.handle("what do you know about me"))
+        self.assertIn("Forgot", offline.handle("forget exam"))
+
+    def test_conversation_survives_a_restart(self):
+        from brain import llm
+
+        path = Path(self.folder.name) / "history.json"
+        llm.CONVERSATION_HISTORY.clear()
+        llm.keep_history_between_runs(path)
+        llm.remember_exchange("my favourite colour is blue", "Noted.")
+        llm.CONVERSATION_HISTORY.clear()
+        llm.keep_history_between_runs(path)
+        self.assertEqual(llm.CONVERSATION_HISTORY[0]["content"], "my favourite colour is blue")

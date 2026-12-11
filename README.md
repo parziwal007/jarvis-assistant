@@ -29,8 +29,11 @@ volume, camera and more.
   anything that changes the laptop needs a typed CONFIRM), shows what's slowing the laptop, toggles Wi-Fi,
   Bluetooth and dark mode, renames/zips/unzips files, finds recent files or files by their text, uses the
   clipboard, and runs routines like "summarize my mail every weekday at 9".
-- **Remembers you.** "Remember that my sister is Priya" (or facts it picks up on its own) go into
-  `jarvis_memory.json`, which the planner sees on every request. "What do you know about me?", "forget Priya".
+- **A mini Claude.** One personality across online, offline and chat: direct, warm, honest about what
+  failed, asks only when it matters, and always checks before risky steps.
+- **Remembers you, online and offline.** "Remember that my sister is Priya" (or facts it picks up on its own)
+  go into `jarvis_memory.json`, which every prompt sees (cloud, local Gemma and plain chat) and the offline
+  rules read and write. Recent conversation is kept in `jarvis_history.json`, so it survives restarts. "What do you know about me?", "forget Priya".
 - **Works online and offline.** Gemini API when online, with a backup Gemini model when it's busy. Offline,
   speech recognition (Whisper) stays local and requests go through three layers: instant built-in rules
   for common commands ("turn off Wi-Fi and set brightness to 30", "what's slowing my laptop"), then
@@ -43,7 +46,7 @@ volume, camera and more.
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 236 automated tests.
+- **Tested.** 241 automated tests.
 
 ## What it can do
 

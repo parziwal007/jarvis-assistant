@@ -77,10 +77,9 @@ class BrainRoutingTests(TemporaryCacheTestCase):
             response = llm.brain("Hello")
 
         self.assertEqual(response, "OpenRouter reply")
-        request_openrouter.assert_called_once_with(
-            "openrouter",
-            [{"role": "user", "content": "Hello"}],
-        )
+        request_openrouter.assert_called_once()
+        self.assertEqual(request_openrouter.call_args.args[:2], ("openrouter", [{"role": "user", "content": "Hello"}]))
+        self.assertIn("mini Claude", request_openrouter.call_args.args[2])
         request_gemini.assert_not_called()
 
     @patch.dict(os.environ, {

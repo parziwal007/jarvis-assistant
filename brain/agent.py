@@ -11,7 +11,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory, offline, tasks
+from brain import llm, memory, offline, persona, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -47,7 +47,8 @@ def _local_planner_prompt(spoken=False):
                           "reply": "Setting the volume to 30.", "done": True})
     remembered = memory.prompt_section()
     return (
-        f"You are Jarvis, {name}'s voice assistant on their Windows laptop, running offline. "
+        f"{persona.personality()}\n"
+        "The internet is down right now, so you are running on a local model. "
         f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
         f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
         + (f"{remembered}\n\n" if remembered else "")
@@ -72,7 +73,7 @@ def _planner_prompt(spoken=False):
     remembered = memory.prompt_section()
     remembered = f"{remembered}\n\n" if remembered else ""
     return (
-        f"You are Jarvis, {name}'s voice-controlled personal assistant running on their Windows laptop. "
+        f"{persona.personality()}\n"
         f"Current local date and time: {now:%A %d %B %Y, %I:%M %p}. "
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"

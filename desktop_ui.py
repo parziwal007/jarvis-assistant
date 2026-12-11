@@ -275,6 +275,8 @@ class JarvisWindow:
             routines.start(run_routine)
             from brain import llm, offline
 
+            llm.keep_history_between_runs()
+
             def run_queued(request, source):
                 tasks.start(f"Queued: {request}", lambda cancel: agent.handle(request, source, allow_background=False))
 
