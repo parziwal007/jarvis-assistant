@@ -46,7 +46,7 @@ volume, camera and more.
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 241 automated tests.
+- **Tested.** 243 automated tests.
 
 ## What it can do
 
