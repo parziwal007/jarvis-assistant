@@ -110,11 +110,10 @@ _sapi_process = None
 
 def stop():
     """Stops whatever Jarvis is saying right now (e.g. the user typed "stop" during a long essay)."""
+    # Only set the flag here. Calling sounddevice from this (other) thread while the speech thread plays and
+    # the microphone stream runs crashed Jarvis outright (heap corruption, 0xc0000374). The playing thread's
+    # own audio callback sees the flag and goes silent within one audio block.
     _stop_requested.set()
-    try:
-        sd.stop()
-    except Exception:
-        pass
     process = _sapi_process
     if process is not None and process.poll() is None:
         try:
@@ -128,10 +127,38 @@ def _play(audio_path):
         if _stop_requested.is_set():
             return
         audio, sample_rate = sf.read(audio_path, dtype="float32")
-        sd.play(audio, sample_rate)
-        sd.wait()
+        _output(audio, sample_rate)
     finally:
         _remove(audio_path)
+
+
+BLOCK_FRAMES = 1024  # ~40 ms at 24 kHz: how quickly a stop is heard
+
+
+def _output(audio, sample_rate):
+    """Plays audio on this thread's own output stream and returns early, silently, once stop() is called."""
+    if audio.ndim == 1:
+        audio = audio.reshape(-1, 1)
+    position = 0
+    finished = threading.Event()
+
+    def callback(outdata, frames, _time, _status):
+        nonlocal position
+        if _stop_requested.is_set():
+            outdata.fill(0)
+            raise sd.CallbackStop
+        chunk = audio[position:position + frames]
+        outdata[:len(chunk)] = chunk
+        if len(chunk) < frames:
+            outdata[len(chunk):] = 0
+            raise sd.CallbackStop
+        position += frames
+
+    with sd.OutputStream(samplerate=sample_rate, channels=audio.shape[1], dtype="float32",
+                         blocksize=BLOCK_FRAMES, callback=callback, finished_callback=finished.set):
+        while not finished.wait(0.05):
+            if _stop_requested.is_set():
+                break  # leaving the with-block closes the stream from this same thread
 
 
 def _remove(path):

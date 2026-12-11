@@ -53,10 +53,9 @@ class SpeakerTests(unittest.TestCase):
             patcher = patch.object(speaker.sf, name, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name, value in [("play", fake_play), ("wait", lambda: None)]:
-            patcher = patch.object(speaker.sd, name, value, create=True)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch.object(speaker, "_output", fake_play)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_splits_into_natural_chunks(self):
         self.assertEqual(
