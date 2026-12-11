@@ -127,6 +127,11 @@ RULES = [
     (r"(?:clean|clear|delete|remove) (?:up )?(?:my |the )?temp(?:orary)? files", lambda m: ("clean_temp_files", {})),
     (r"delete (?:the )?(?:file |folder )?(.+)", lambda m: ("delete_item", {"name": m.group(1)})),
     (r"open (?:the )?file (.+)", lambda m: ("open_file", {"name": m.group(1)})),
+    (r"(?:create|make)(?: me)?(?: a| an)?(?: new)? folder(?: (?:called|named|with the name))? (?!(?:on|in|inside) )(.+?)"
+     r"(?: (?:on|in|inside) (?:the |my )?(desktop|downloads|documents|pictures|music|videos|that folder|.+? folder))?|"
+     r"new folder (?:called|named) (.+?)(?: (?:on|in|inside) (?:the |my )?(.+?))?",
+     lambda m: ("create_folder", {"name": m.group(1) or m.group(3),
+                                  **({"location": m.group(2) or m.group(4)} if (m.group(2) or m.group(4)) else {})})),
     # --- tasks, memory, routines, presence
     (r"what are you (?:working on|doing)|(?:list|show) (?:the |my )?(?:background )?tasks",
      lambda m: ("list_tasks", {})),
@@ -167,6 +172,10 @@ def plan(text):
     return [single] if single else None
 
 
+ASK_FOLDER_NAME = re.compile(r"(?:create|make)(?: me)?(?: a| an)?(?: new)? folder"
+                             r"(?: (?:on|in|inside) (?:the |my )?(desktop|downloads|documents|pictures|music|videos))?")
+NAME_IT = re.compile(r"(?:name|call) it (.+)|(?:its|the) name (?:is|should be) (.+)")
+_pending_folder = {}  # set after "create a folder" without a name: {"where": ...}
 QUEUE_LIST = re.compile(r"what(?:'s| is) (?:waiting|queued|in the queue)|(?:list|show) (?:the )?(?:queue|waiting requests)")
 QUEUE_CLEAR = re.compile(r"(?:clear|empty|cancel) (?:the )?(?:queue|waiting requests|queued requests)")
 
@@ -179,7 +188,18 @@ def handle(text):
         return ("Waiting for the internet: " + "; ".join(waiting) + ".") if waiting else "Nothing is waiting."
     if QUEUE_CLEAR.fullmatch(command):
         return clear_queue()
-    steps = plan(text)
+    asked = ASK_FOLDER_NAME.fullmatch(command)
+    if asked:
+        _pending_folder.clear()
+        _pending_folder["where"] = asked.group(1)
+        return "What should I call the new folder?"
+    named = NAME_IT.fullmatch(command)
+    if named and _pending_folder:
+        where = _pending_folder.pop("where", None)
+        _pending_folder.clear()
+        text = f"create a folder called {named.group(1) or named.group(2)}" + (f" in {where}" if where else "")
+        command = normalise(text)
+    steps = plan(command)
     if not steps:
         return None
     said = []

@@ -147,3 +147,27 @@ class OfflineVoiceTests(unittest.TestCase):
             speaker.speak("A second, longer reply that is not in the cache at all.")
         neural.assert_called_once()
         self.assertEqual(windows.call_count, 2)
+
+
+class FolderTests(unittest.TestCase):
+    def setUp(self):
+        offline._pending_folder.clear()
+
+    def test_folder_phrasings(self):
+        cases = {
+            "create folder capstone": [("create_folder", {"name": "capstone"})],
+            "make a folder capstone on desktop": [("create_folder", {"name": "capstone", "location": "desktop"})],
+            "create a new folder called notes in documents": [("create_folder", {"name": "notes", "location": "documents"})],
+            "new folder called test": [("create_folder", {"name": "test"})],
+            "make a folder named drafts inside the capstone folder":
+                [("create_folder", {"name": "drafts", "location": "capstone folder"})],
+        }
+        for text, expected in cases.items():
+            self.assertEqual(offline.plan(text), expected, text)
+
+    def test_asks_for_a_name_then_uses_it(self):
+        self.assertEqual(offline.handle("create a new folder in documents"), "What should I call the new folder?")
+        with patch.object(tools, "execute", return_value="Created the capstone folder.") as run:
+            self.assertEqual(offline.handle("name it capstone"), "Created the capstone folder.")
+        run.assert_called_once_with("create_folder", {"name": "capstone", "location": "documents"})
+        self.assertIsNone(offline.handle("name it again"))
