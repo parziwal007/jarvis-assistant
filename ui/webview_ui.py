@@ -438,9 +438,15 @@ def run_ui(handle_command, listener, speak):
     import webview
 
     app = JarvisApp(handle_command, listener, speak)
+    width, height = 1280, 800
+    try:  # fit smaller (or scaled) screens instead of running off the edge
+        screen = webview.screens[0]
+        width, height = min(width, int(screen.width * 0.92)), min(height, int(screen.height * 0.88))
+    except Exception:
+        pass
     window = webview.create_window(
         "Jarvis", url=str(WEB_DIR / "index.html"), js_api=JarvisBridge(app),
-        width=1280, height=800, min_size=(960, 640), background_color="#07090f",
+        width=width, height=height, min_size=(960, 640), background_color="#07090f",
     )
     app.window = window
     window.events.closed += lambda: app.close(destroy=False)
