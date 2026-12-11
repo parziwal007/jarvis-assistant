@@ -20,6 +20,7 @@ import urllib.request
 OLLAMA_URL = os.getenv("JARVIS_OLLAMA_URL", "http://localhost:11434").rstrip("/")
 CONTEXT_TOKENS = 16384
 TIMEOUT_SECONDS = 180
+KEEP_ALIVE = os.getenv("JARVIS_LOCAL_KEEP_ALIVE", "60m").strip() or "60m"
 _status = {"checked": 0.0, "installed": None}
 _chosen = None
 
@@ -118,7 +119,7 @@ def chat(messages, system_prompt, max_tokens=1024, json_mode=False):
         "model": name,
         "messages": converted,
         "stream": False,
-        "keep_alive": "15m",
+        "keep_alive": KEEP_ALIVE,
         "think": False,  # answer straight away; thinking makes offline replies much slower
         "options": {"num_predict": max_tokens, "num_ctx": CONTEXT_TOKENS, "temperature": 0.3},
     }
@@ -140,3 +141,48 @@ def chat(messages, system_prompt, max_tokens=1024, json_mode=False):
     if not content:
         raise LocalModelError("The local model returned nothing.")
     return content
+
+
+def warm_up():
+    """Loads the model into memory ahead of the first offline request (that first load can take a minute)."""
+    name = model_name()
+    if not name or not available():
+        return False
+    payload = {"model": name, "keep_alive": KEEP_ALIVE, "options": {"num_ctx": CONTEXT_TOKENS}}
+    request = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
+            pass
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        print(f"[Local AI] Couldn't preload {name}: {exc}")
+        return False
+    print(f"[Local AI] {name} is loaded and ready for offline requests.")
+    return True
+
+
+_preloader = None
+
+
+def start_preloader(is_online, interval=30):
+    """When the internet drops, load the local model straight away so offline replies don't wait for it."""
+    global _preloader
+    if _preloader is not None or not model_name():
+        return
+    import threading
+
+    def loop():
+        warmed = False
+        while True:
+            try:
+                online = is_online()
+            except Exception:
+                online = True
+            if online:
+                warmed = False
+            elif not warmed:
+                warmed = warm_up()
+            time.sleep(interval)
+
+    _preloader = threading.Thread(target=loop, name="jarvis-local-preload", daemon=True)
+    _preloader.start()

@@ -132,3 +132,23 @@ class AgentOrderTests(unittest.TestCase):
             self.assertEqual(agent.handle("write me a poem in notepad"), "Wrote a poem in Notepad.")
         run.assert_called_once_with("write_in_notepad", {"write_about": "a poem"})
         self.assertEqual(offline.queued(), [])
+
+
+class WarmUpTests(unittest.TestCase):
+    def test_warm_up_loads_with_long_keep_alive(self):
+        sent = {}
+
+        def fake_urlopen(request, timeout=None):
+            sent.update(url=request.full_url, **json.loads(request.data.decode()))
+            return FakeResponse(b"{}")
+
+        with patch.dict(os.environ, {"JARVIS_LOCAL_MODEL": "gemma4:12b"}), \
+                patch.object(local_model, "available", return_value=True), \
+                patch.object(local_model.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(local_model.warm_up())
+        self.assertTrue(sent["url"].endswith("/api/generate"))
+        self.assertEqual(sent["keep_alive"], local_model.KEEP_ALIVE)
+
+    def test_warm_up_skips_when_not_installed(self):
+        with patch.object(local_model, "available", return_value=False):
+            self.assertFalse(local_model.warm_up())
