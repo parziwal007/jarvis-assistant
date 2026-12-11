@@ -1790,6 +1790,74 @@ def organize_downloads():
 # ---------------------------------------------------------------------------
 # Registry
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Actions that only run after the user types CONFIRM
+# ---------------------------------------------------------------------------
+CONFIRMED_ACTIONS = {}  # kind -> function(payload) -> sentence
+
+
+def confirmed_action(kind):
+    def register(function):
+        CONFIRMED_ACTIONS[kind] = function
+        return function
+    return register
+
+
+def ask_to_confirm(kind, label, prompt, **payload):
+    """A ConfirmationRequest that runs CONFIRMED_ACTIONS[kind](payload) once the user types CONFIRM."""
+    return app.ConfirmationRequest(
+        action="tool",
+        payload={"kind": kind, "label": label, **payload},
+        prompt=f"{prompt} Type CONFIRM to proceed or CANCEL.",
+    )
+
+
+def run_confirmed(payload):
+    function = CONFIRMED_ACTIONS.get(payload.get("kind"))
+    if function is None:
+        raise ValueError(f"Unsupported confirmation action: {payload.get('kind')}")
+    try:
+        return function(payload)
+    except ToolError as exc:
+        return str(exc)
+
+
+# ---------------------------------------------------------------------------
+# Screen and PowerShell
+# ---------------------------------------------------------------------------
+def _screen_call(function, *args, **kwargs):
+    from automation import screen
+
+    try:
+        return getattr(screen, function)(*args, **kwargs)
+    except screen.ScreenError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def run_powershell(command, purpose=None):
+    from automation import shell
+
+    try:
+        command = shell.check(command)
+        if shell.is_read_only(command):
+            return shell.run(command)
+    except shell.ShellError as exc:
+        raise ToolError(str(exc)) from exc
+    what = f" to {purpose.rstrip('.')}" if purpose else ""
+    return ask_to_confirm("powershell", command, f"I'd like to run this PowerShell command{what}: {command}.",
+                          command=command)
+
+
+@confirmed_action("powershell")
+def _run_confirmed_powershell(payload):
+    from automation import shell
+
+    try:
+        return shell.run(shell.check(payload["command"]))
+    except shell.ShellError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def _memory_call(function, *args):
     try:
         return function(*args)
@@ -1936,6 +2004,30 @@ TOOLS = {
     "read_latest_note": Tool(lambda: app.read_latest_note(), "Read the most recent note."),
     "get_time": Tool(lambda: app.get_current_time_report(), "Tell the current time and date."),
     "system_status": Tool(lambda: app.get_hardware_metrics(), "Report CPU, RAM and battery."),
+    "read_screen": Tool(lambda question=None: _screen_call("look", question),
+                        "Look at the screen and answer a question about it (what's open, what an error says, "
+                        "what's in a picture).", {"question": _p("str", False, "what the user wants to know")}),
+    "list_controls": Tool(lambda window=None: _screen_call("describe", window),
+                          "List the buttons, boxes and links in the window in front (or a named window). Use "
+                          "before click_on/fill_in when unsure of the exact names.",
+                          {"window": _p("str", False, "part of the window title")}),
+    "click_on": Tool(lambda target, window=None: _screen_call("click", target, window),
+                     "Click a button, link, tab or menu item by its visible name in the window in front.",
+                     {"target": _p("str", True, "the name on the button/link, e.g. 'Submit'"),
+                      "window": _p("str", False, "part of the window title, if not the one in front")}),
+    "fill_in": Tool(lambda text, field=None, window=None, press_enter=False:
+                    _screen_call("fill", field, text, window, press_enter),
+                    "Type text into a named box (search box, name field) in the window in front.",
+                    {"text": _p("str", True, "what to type"),
+                     "field": _p("str", False, "the box's name or label; leave out if there's only one box"),
+                     "window": _p("str", False, "part of the window title"),
+                     "press_enter": _p("bool", False, "true to press Enter afterwards")}),
+    "run_powershell": Tool(run_powershell,
+                           "Run a PowerShell command when no other tool fits (system info, winget installs, "
+                           "settings). Read-only commands run at once; anything that changes the laptop asks "
+                           "the user to type CONFIRM.",
+                           {"command": _p("str", True, "one PowerShell command"),
+                            "purpose": _p("str", False, "what it does, in plain words")}),
     "list_tasks": Tool(lambda: background_tasks.describe(), "Say which background tasks Jarvis is working on."),
     "cancel_task": Tool(lambda which=None: background_tasks.cancel(which),
                         "Stop a background task.",

@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import logging
@@ -262,9 +263,12 @@ def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=Fal
 
     contents = []
     for message in messages:
+        parts = [{"text": message["content"]}]
+        for mime_type, data in message.get("images") or ():
+            parts.append({"inline_data": {"mime_type": mime_type, "data": base64.b64encode(data).decode("ascii")}})
         contents.append({
             "role": "model" if message["role"] == "assistant" else "user",
-            "parts": [{"text": message["content"]}],
+            "parts": parts,
         })
 
     generation_config = {
@@ -580,6 +584,20 @@ def generate_text(instruction, max_tokens=None):
     )
     if not ok:
         raise RuntimeError(content)
+    return content.strip()
+
+
+def look_at_image(question, image_bytes, mime_type="image/png"):
+    """Asks Gemini about a picture (e.g. a screenshot). Raises RuntimeError when no vision model is available."""
+    if not os.getenv("JARVIS_GEMINI_API_KEY", "").strip():
+        raise RuntimeError("Looking at the screen needs a Gemini API key.")
+    if not is_internet_available("gemini"):
+        raise RuntimeError("Looking at the screen needs the internet.")
+    prompt = ("You are looking at a screenshot of the user's Windows screen for their voice assistant. Answer "
+              "the question in one to three short spoken sentences, no markdown. Name buttons and fields "
+              "exactly as written on screen.")
+    message = {"role": "user", "content": question, "images": [(mime_type, image_bytes)]}
+    _, content = _gemini_with_backup([message], prompt, CHAT_MAX_TOKENS, False, False)
     return content.strip()
 
 
