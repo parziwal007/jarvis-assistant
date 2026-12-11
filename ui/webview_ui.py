@@ -29,6 +29,8 @@ STEP_NAMES = {
     "set_volume": "Setting volume", "set_brightness": "Setting brightness", "take_screenshot": "Taking a screenshot",
     "system_status": "Checking the laptop", "top_processes": "Checking what's running", "search_in_files": "Searching files",
 }
+STOP_WORDS = {"stop", "stop it", "stop talking", "stop reading", "stop speaking", "be quiet", "quiet", "shut up",
+              "enough", "that's enough", "thats enough", "ok stop", "okay stop", "jarvis stop", "stop jarvis"}
 PRIVATE_ARGS = {"text", "body", "message", "content", "password", "reply"}  # never shown on a step
 
 
@@ -64,6 +66,8 @@ class JarvisBridge:
         return True
 
     def wake(self):
+        if self._app.stop_speaking():  # clicking the orb while Jarvis talks cuts it short
+            return True
         wake_up = getattr(self._app.listener, "wake_up", None)
         if wake_up:
             wake_up()
@@ -228,8 +232,34 @@ class JarvisApp:
 
     def submit(self, text):
         text = text.strip()
-        if text:
-            self.commands.put(("typed", text))
+        if not text:
+            return
+        # While Jarvis reads something long (an essay), the command loop is busy speaking, so "stop" is
+        # handled here at once instead of waiting in the queue until the reading ends.
+        if " ".join(text.lower().strip(" .!").split()) in STOP_WORDS and self.stop_speaking():
+            self.emit("user", {"text": text, "via": "typed"})
+            return
+        self.commands.put(("typed", text))
+
+    def stop_speaking(self):
+        """Cuts off the current speech. Returns True if Jarvis was speaking."""
+        if self.state != "speaking":
+            return False
+        stop = getattr(self.speak, "stop", None)
+        if stop is None:
+            try:
+                from mouth import speaker
+
+                stop = speaker.stop
+            except Exception:
+                return False
+        try:
+            stop()
+        except Exception as exc:
+            print(f"[Speech] Couldn't stop speaking: {exc}")
+            return False
+        print("[Speech] Stopped speaking.")
+        return True
 
     def _change_busy(self, delta):
         with self._busy_lock:
