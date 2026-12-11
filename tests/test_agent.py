@@ -400,3 +400,81 @@ class CompleteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def step_plan(actions=(), reply="", done=True):
+    return json.dumps({"actions": list(actions), "reply": reply, "done": done})
+
+
+class AgentLoopTests(unittest.TestCase):
+    def setUp(self):
+        llm.CONVERSATION_HISTORY.clear()
+
+    def tearDown(self):
+        llm.CONVERSATION_HISTORY.clear()
+
+    def test_done_plan_makes_only_one_model_call(self):
+        steps = [{"tool": "open_app", "args": {"name": "notepad"}}]
+        with patch.object(llm, "complete", return_value=(step_plan(steps), True)) as model:
+            with patch.object(tools, "execute", return_value="Opened Notepad."):
+                self.assertEqual(agent.handle("open notepad"), "Opened Notepad.")
+        model.assert_called_once()
+
+    def test_sees_results_and_plans_the_next_step(self):
+        replies = [
+            (step_plan([{"tool": "check_email", "args": {}}], done=False), True),
+            (step_plan([{"tool": "reply_to_email", "args": {"from_name": "Adi", "instructions": "yes"}}],
+                       done=False), True),
+            (step_plan([], "Adi's mail was the urgent one, so I drafted a reply. Say send it to send."), True),
+        ]
+        with patch.object(llm, "complete", side_effect=replies) as model:
+            with patch.object(tools, "execute", side_effect=["Urgent: Adi asks about the demo.", "Draft ready."]) as run:
+                response = agent.handle("check my mail and reply to anything urgent")
+        self.assertEqual([call.args[0] for call in run.call_args_list], ["check_email", "reply_to_email"])
+        self.assertEqual(model.call_count, 3)
+        second_call_messages = model.call_args_list[1].args[0]
+        self.assertIn("[Tool results]", second_call_messages[-1]["content"])
+        self.assertIn("Adi asks about the demo", second_call_messages[-1]["content"])
+        self.assertEqual(response, "Adi's mail was the urgent one, so I drafted a reply. Say send it to send.")
+        self.assertEqual(llm.CONVERSATION_HISTORY[-1]["content"], response)
+
+    def test_failed_step_is_shown_to_the_model_to_recover(self):
+        replies = [
+            (step_plan([{"tool": "open_folder", "args": {"name": "capstone"}}], done=False), True),
+            (step_plan([], "I couldn't find a capstone folder. Should I create it?"), True),
+        ]
+        with patch.object(llm, "complete", side_effect=replies) as model:
+            with patch.object(tools, "execute", side_effect=tools.ToolError("no folder called capstone")):
+                response = agent.handle("open capstone and list what's inside")
+        self.assertIn("FAILED: no folder called capstone", model.call_args_list[1].args[0][-1]["content"])
+        self.assertEqual(response, "I couldn't find a capstone folder. Should I create it?")
+
+    def test_stops_after_the_round_limit(self):
+        looping = (step_plan([{"tool": "wait", "args": {"seconds": 1}}], done=False), True)
+        with patch.object(llm, "complete", return_value=looping) as model:
+            with patch.object(tools, "execute", return_value="") as run:
+                response = agent.handle("keep waiting")
+        self.assertEqual(model.call_count, agent.MAX_ROUNDS)
+        self.assertEqual(run.call_count, agent.MAX_ROUNDS)
+        self.assertIn("getting long", response)
+
+    def test_confirmation_in_a_later_round_is_returned(self):
+        replies = [
+            (step_plan([{"tool": "find_files", "args": {"query": "old notes"}}], done=False), True),
+            (step_plan([{"tool": "delete_item", "args": {"name": "old notes"}}]), True),
+        ]
+        request = app.ConfirmationRequest("delete", {"path": "x"}, "Delete old notes?")
+        with patch.object(llm, "complete", side_effect=replies):
+            with patch.object(tools, "execute", side_effect=["Found old notes.txt.", request]):
+                response = agent.handle("find my old notes and delete them")
+        self.assertIsInstance(response, app.ConfirmationRequest)
+        self.assertEqual(response.prompt, "Delete old notes?")
+
+    def test_model_failure_mid_task_reports_what_was_done(self):
+        replies = [
+            (step_plan([{"tool": "open_app", "args": {"name": "notepad"}}], done=False), True),
+            ("I cannot reach the language model.", False),
+        ]
+        with patch.object(llm, "complete", side_effect=replies):
+            with patch.object(tools, "execute", return_value="Opened Notepad."):
+                self.assertEqual(agent.handle("open notepad then decide"), "Opened Notepad.")

@@ -14,6 +14,9 @@ from automation import app, tools
 from brain import llm
 
 MAX_ACTIONS = 6
+MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
+MAX_TOTAL_STEPS = 12
+RESULT_CHARS = 1500  # how much of one tool's output the planner sees again
 logger = logging.getLogger(__name__)
 
 
@@ -24,6 +27,7 @@ def _planner_prompt(spoken=False):
             {"tool": "write_in_notepad", "args": {"write_about": "a 300-word essay about the sun", "title": "Sun essay"}},
         ],
         "reply": "Writing your essay on the sun in Notepad.",
+        "done": True,
     })
     now = datetime.datetime.now()
     return (
@@ -39,6 +43,13 @@ def _planner_prompt(spoken=False):
         f"- If the user wants something done on the laptop, list the tool calls in order (at most {MAX_ACTIONS}). "
         "Then \"reply\" is one short line about what you're doing. The app reports the real results, so never "
         "claim something already happened.\n"
+        "- Multi-step work: set \"done\": true when these actions finish the request, which is the usual case. "
+        "Set \"done\": false only when you must see these actions' results before choosing the next step (for "
+        "example check_email before replying to the urgent ones, or find files before opening the right one). "
+        "You will then get a [Tool results] message: either return the next actions, or, when the request is "
+        "finished, return no actions and a short spoken summary in \"reply\" (one or two sentences: what was "
+        "done, what failed, and anything the user still has to decide). If a step failed, try another way once "
+        "or explain the problem; never repeat the same failing call.\n"
         "- For essays, letters, email bodies or any long writing, do NOT write the text yourself. Pass a clear "
         "instruction in \"write_about\" (or \"about\" for email) and the tool will write it.\n"
         "- \"Open Notepad and write X\" means write_in_notepad. \"Type X\" means type_text into the current window. "
@@ -178,18 +189,75 @@ def _fill_missing_query(action, user_text):
         action["args"] = {**action["args"], "query": query or user_text}
 
 
+def _wants_more(data):
+    """The plan's "done" flag. Missing means done, so simple one-shot plans keep their old speed."""
+    done = data.get("done", True) if isinstance(data, dict) else True
+    if isinstance(done, str):
+        done = done.strip().lower() not in {"false", "no", "0"}
+    return done is False
+
+
+def _observation(results):
+    lines = []
+    for tool, outcome in results:
+        text = str(outcome or "(no output)")
+        if len(text) > RESULT_CHARS:
+            text = text[:RESULT_CHARS] + " ...(cut)"
+        lines.append(f"- {tool}: {text}")
+    return "[Tool results]\n" + "\n".join(lines) + "\nPlan the next step, or finish with a short summary."
+
+
+def _plan(messages, spoken):
+    """Returns (plan, raw_content, ok)."""
+    content, ok = llm.complete(list(messages), _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS, json_mode=True)
+    if not ok:
+        return None, content, False
+    plan = parse_plan(content)
+    if plan is not None:
+        plan["continue"] = _wants_more(_load_json(content))
+    return plan, content, True
+
+
+def _load_json(text):
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip(), flags=re.IGNORECASE)
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    try:
+        return json.loads(cleaned[start:end + 1]) if start != -1 and end > start else None
+    except ValueError:
+        return None
+
+
+def _run_actions(actions, user_text, steps_left):
+    """Runs actions in order. Returns (results, error, confirmation): results are (tool, outcome) pairs."""
+    results = []
+    for action in actions[:steps_left]:
+        _fill_missing_query(action, user_text)
+        print(f"[Agent] {action['tool']} {action['args']}")
+        try:
+            outcome = tools.execute(action["tool"], action["args"])
+        except tools.ToolError as exc:
+            return results, (action["tool"], str(exc)), None
+        if isinstance(outcome, app.ConfirmationRequest):
+            return results, None, outcome
+        results.append((action["tool"], outcome))
+    return results, None, None
+
+
 def handle(user_text, source="typed"):
-    """Plans and runs a request. Returns a string to show and speak ("" = stay quiet), or a ConfirmationRequest."""
+    """Plans and runs a request. Returns a string to show and speak ("" = stay quiet), or a ConfirmationRequest.
+
+    Works in rounds: the model plans some actions; if it marked the plan "done": false, it sees the results
+    and plans again (up to MAX_ROUNDS), then finishes with a short summary.
+    """
     spoken = source == "voice"
     messages = [
         *llm.CONVERSATION_HISTORY[-llm.MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": user_text},
     ]
-    content, ok = llm.complete(messages, _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS, json_mode=True)
+    plan, content, ok = _plan(messages, spoken)
     if not ok:
         return content
 
-    plan = parse_plan(content)
     if plan is None:
         # The model answered in plain text instead of JSON: treat it as a normal reply.
         reply = content.strip()
@@ -204,23 +272,41 @@ def handle(user_text, source="typed"):
         llm.remember_exchange(user_text, reply)
         return reply
 
-    results = []
-    for action in plan["actions"]:
-        _fill_missing_query(action, user_text)
-        print(f"[Agent] {action['tool']} {action['args']}")
-        try:
-            outcome = tools.execute(action["tool"], action["args"])
-        except tools.ToolError as exc:
-            results.append(f"I couldn't finish that: {exc}")
-            break
-        if isinstance(outcome, app.ConfirmationRequest):
-            done = " ".join(results)
-            prompt = f"{done} {outcome.prompt}".strip()
-            llm.remember_exchange(user_text, prompt)
-            return app.ConfirmationRequest(outcome.action, outcome.payload, prompt)
-        if outcome:
-            results.append(str(outcome))
+    said = []  # what the user hears: results of rounds that end the task
+    steps_used = 0
+    for round_number in range(1, MAX_ROUNDS + 1):
+        results, error, confirmation = _run_actions(plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used)
+        steps_used += len(results) + (1 if error or confirmation else 0)
+        outcomes = [str(outcome) for _, outcome in results if outcome]
 
-    summary = " ".join(results) or plan["reply"] or "Done."
+        if confirmation is not None:
+            prompt = " ".join([*said, *outcomes, confirmation.prompt]).strip()
+            llm.remember_exchange(user_text, prompt)
+            return app.ConfirmationRequest(confirmation.action, confirmation.payload, prompt)
+
+        keep_going = plan["continue"] and round_number < MAX_ROUNDS and steps_used < MAX_TOTAL_STEPS
+        if not keep_going:
+            said.extend(outcomes)
+            if error:
+                said.append(f"I couldn't finish that: {error[1]}")
+            elif plan["continue"]:
+                said.append("I've stopped there because the task was getting long.")
+            break
+
+        # Let the model look at what happened and decide the next step.
+        observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
+        messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
+        next_plan, content, ok = _plan(messages, spoken)
+        if not ok or next_plan is None:
+            said.extend(outcomes)
+            if error:
+                said.append(f"I couldn't finish that: {error[1]}")
+            break
+        plan = next_plan
+        if not plan["actions"]:
+            said.append(plan["reply"] or " ".join(outcomes) or "Done.")
+            break
+
+    summary = " ".join(part for part in said if part) or plan["reply"] or "Done."
     llm.remember_exchange(user_text, summary)
     return summary
