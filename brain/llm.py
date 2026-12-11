@@ -11,11 +11,6 @@ import urllib.request
 from contextlib import closing
 
 
-DEFAULT_MODELS = [
-    "qwen2.5:7b-instruct",
-    "llama3.2",
-    "llama3",
-]
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_XAI_MODEL = "grok-4.7"
 DEFAULT_OPENROUTER_MODEL = "x-ai/grok-4.7"
@@ -53,7 +48,6 @@ def _int_env(name, default):
 # which produced empty or cut-off replies. Override with JARVIS_MAX_TOKENS if needed.
 CHAT_MAX_TOKENS = _int_env("JARVIS_MAX_TOKENS", 1024)
 LONG_TEXT_MAX_TOKENS = _int_env("JARVIS_LONG_TEXT_MAX_TOKENS", 2048)
-OLLAMA_CONTEXT_TOKENS = _int_env("JARVIS_OLLAMA_CONTEXT", 12288)
 SYSTEM_PROMPT = (
     "You are Jarvis, a capable personal desktop assistant. Be confident, clear, warm, and "
     "practical, with subtle wit when appropriate. Address the user as Sarthak. Listen to the "
@@ -63,15 +57,6 @@ SYSTEM_PROMPT = (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def is_ollama_available():
-    """Checks whether the local Ollama server is up and listening."""
-    try:
-        with urllib.request.urlopen("http://localhost:11434/api/tags", timeout=3) as response:
-            return response.status == 200
-    except Exception:
-        return False
 
 
 _REACHABILITY = {}  # provider -> (reachable, checked_at)
@@ -133,23 +118,6 @@ def get_cloud_model(provider):
         config = OPENAI_COMPATIBLE_PROVIDERS[provider]
         return os.getenv(config["model_env"], config["default_model"]).strip() or config["default_model"]
     return os.getenv("JARVIS_GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
-
-
-def get_model_candidates():
-    """Returns a prioritized model list with optional user override."""
-    candidates = []
-    env_model = os.getenv("JARVIS_MODEL")
-    if env_model and env_model.strip():
-        candidates.append(env_model.strip())
-    candidates.extend(DEFAULT_MODELS)
-
-    seen = set()
-    ordered = []
-    for model_name in candidates:
-        if model_name and model_name not in seen:
-            ordered.append(model_name)
-            seen.add(model_name)
-    return ordered
 
 
 def _cache_key(provider, model_name, messages):
@@ -369,69 +337,8 @@ def _request_openai_compatible(provider, messages, system_prompt=None, max_token
     return model_name, content
 
 
-def _request_ollama(messages, system_prompt=None, max_tokens=None, json_mode=False):
-    url = "http://localhost:11434/api/chat"
-
-    if not is_ollama_available():
-        return None, "I cannot reach the local language model, Sarthak. Please check that Ollama is running."
-
-    ollama_messages = [
-        {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
-        *messages,
-    ]
-
-    for model_name in get_model_candidates():
-        payload = {
-            "model": model_name,
-            "keep_alive": "10m",
-            "messages": ollama_messages,
-            "stream": False,
-            "options": {
-                "num_predict": max_tokens or CHAT_MAX_TOKENS,
-                "num_ctx": OLLAMA_CONTEXT_TOKENS,  # the agent's tool list needs more than the 2048 default
-                "temperature": 0.7,
-            },
-        }
-        if json_mode:
-            payload["format"] = "json"
-
-        try:
-            data = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=120) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                message_obj = res_data.get("message", {})
-                content = message_obj.get("content", "").strip()
-                if content:
-                    return model_name, content
-        except urllib.error.HTTPError as exc:
-            response_text = exc.read().decode("utf-8", errors="ignore")
-            error_text = response_text.lower()
-            if any(marker in error_text for marker in [
-                "not found",
-                "not available",
-                "llama-server process has terminated",
-                "runner process has terminated",
-                "exit status 0xc0000409",
-            ]):
-                continue
-            return None, f"Mainframe background computation hitch: {response_text[:200]}"
-        except urllib.error.URLError as exc:
-            error_msg = str(exc)
-            if "timed out" in error_msg.lower() or "timeout" in error_msg.lower():
-                continue
-            return None, "I cannot reach the local language model, Sarthak. Please check that Ollama is running."
-        except Exception as exc:
-            msg = str(exc).lower()
-            if "timed out" in msg or "timeout" in msg:
-                continue
-            return None, f"Mainframe background computation hitch: {str(exc)}"
-
-    return None, "The local language model is unavailable, Sarthak. Please check the Ollama logs or restart Ollama."
-
-
 def brain(user_query):
-    """Uses a configured online provider when reachable, otherwise local Ollama."""
+    """Uses a configured online provider when reachable, otherwise says Jarvis is offline."""
     messages = [
         *CONVERSATION_HISTORY[-MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": user_query},
@@ -458,33 +365,33 @@ def brain(user_query):
             logger.warning("%s request failed; trying the next available provider: %s", provider, exc)
 
     _announce_offline()
-    for model_name in get_model_candidates():
-        key = _cache_key("ollama", model_name, messages)
-        content = _get_cached_response(key)
-        if content is not None:
-            _record_response(user_query, content)
-            return content
-
-    model_name, content = _request_ollama(messages)
-    if model_name:
-        key = _cache_key("ollama", model_name, messages)
-        _cache_response(key, content)
-        _record_response(user_query, content)
-    return content
+    return offline_message()
 
 
-LOCAL_MODEL_FAILURE_PREFIXES = (
-    "I cannot reach the local language model",
-    "The local language model is unavailable",
-    "Mainframe background computation hitch:",
-)
+OFFLINE_PREFIX = "I'm offline"
+
+
+def offline_message():
+    """What Jarvis says when a request needs a cloud model it can't reach."""
+    if get_cloud_provider_candidates():
+        return f"{OFFLINE_PREFIX}, so I can't think that one through right now. Laptop commands still work."
+    return ("No AI provider is set up. Add JARVIS_GEMINI_API_KEY to .env so I can handle requests that "
+            "need thinking. Laptop commands still work.")
+
+
+def is_online():
+    """True when at least one configured cloud provider is reachable."""
+    return any(is_internet_available(provider) for provider in get_cloud_provider_candidates())
+
+
+LOCAL_MODEL_FAILURE_PREFIXES = (OFFLINE_PREFIX, "No AI provider is set up")
 
 
 def _announce_offline():
     if get_cloud_provider_candidates():
-        print("[LLM] Offline mode: cloud unreachable, using local Ollama")
+        print("[LLM] Offline: no cloud provider is reachable")
     else:
-        print("[LLM] Offline mode: no cloud API key configured, using local Ollama")
+        print("[LLM] No cloud API key configured")
 
 
 def _with_retry(request, provider, others_available=False):
@@ -539,15 +446,17 @@ def complete(messages, system_prompt, max_tokens=None, json_mode=False):
 
 
 def _complete(messages, system_prompt, max_tokens=None, json_mode=False):
-    """Sends messages to the first working provider (cloud first, then Ollama).
+    """Sends messages to the first working cloud provider.
 
     Returns (content, ok). When ok is False, content is a user-facing error message.
     No caching and no conversation-history update: callers decide what to remember.
     """
     candidates = get_cloud_provider_candidates()
+    tried = False
     for index, provider in enumerate(candidates):
         if not is_internet_available(provider):
             continue
+        tried = True
         others = index < len(candidates) - 1
         try:
             if provider == "gemini":
@@ -563,11 +472,10 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False):
                 mark_unreachable(provider)
             logger.warning("%s request failed; trying the next available provider: %s", provider, exc)
 
+    if tried:
+        return "The AI service didn't answer just now. Please try again in a moment.", False
     _announce_offline()
-    model_name, content = _request_ollama(messages, system_prompt, max_tokens, json_mode)
-    if model_name:
-        print(f"[LLM] Answered by local Ollama ({model_name})")
-    return content, model_name is not None
+    return offline_message(), False
 
 
 def generate_text(instruction, max_tokens=None):

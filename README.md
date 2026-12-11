@@ -19,7 +19,8 @@ volume, camera and more.
   minutes without repeating it. Background chatter is ignored.
 - **79 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
   validated before anything runs. For multi-step jobs it looks at each round's results and plans the next
-  step ("check my mail and reply to anything urgent"), then gives a short spoken summary.
+  step ("check my mail and reply to anything urgent"), then gives a short spoken summary. Common commands
+  ("open camera", "volume 40") skip the LLM entirely.
 - **Works like a coordinator.** Long jobs ("review my code in the background") run as background tasks
   while Jarvis keeps listening; ask "what are you working on?" or "cancel that". Results are announced
   together when they finish, or held until you're back if you're away.
@@ -29,15 +30,19 @@ volume, camera and more.
   Bluetooth and dark mode, renames/zips/unzips files, finds recent files or files by their text, uses the
   clipboard, and runs routines like "summarize my mail every weekday at 9".
 - **Remembers you.** "Remember that my sister is Priya" (or facts it picks up on its own) go into
-  `jarvis_memory.json`, which the planner sees on every request. "What do you know about me?", "forget Priya". Common commands ("open camera", "volume 40") skip the LLM entirely.
-- **Works online and offline.** Gemini API when online, a backup Gemini model when it's busy, and a local
-  Ollama model (Qwen2.5-7B) when there's no internet.
+  `jarvis_memory.json`, which the planner sees on every request. "What do you know about me?", "forget Priya".
+- **Works online and offline.** Gemini API when online, with a backup Gemini model when it's busy. With no
+  internet, speech recognition (Whisper) and a built-in command matcher keep laptop control working with no
+  AI model at all ("turn off Wi-Fi and set brightness to 30", "what's slowing my laptop", "remind me in 10
+  minutes to stretch", "unzip project"). Requests that need the AI (writing, questions, mail) wait in a queue
+  and run when the internet is back, and Jarvis switches to the offline Windows voice without waiting on
+  network timeouts.
 - **Fast.** Typical command response cut from **15.7 s to 4.8 s** and the wake reply from **6.2 s to 2.3 s**
   (local speech-to-text, LLM-free quick commands, sentence-by-sentence neural speech).
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 214 automated tests.
+- **Tested.** 226 automated tests.
 
 ## What it can do
 
@@ -64,7 +69,9 @@ flowchart LR
     Lock --> Quick{Quick command?}
     Quick -- yes --> Tools
     Quick -- no --> Agent[LLM agent: JSON plan]
-    Agent <--> LLM[Gemini API / backup model / Ollama offline]
+    Agent <--> LLM[Gemini API / backup model]
+    Agent -- offline --> Offline[Offline command matcher + queue]
+    Offline --> Tools
     Agent --> Tools[79 tools: apps, files, mail, calendar, media, system]
     Tools --> TTS[Neural text-to-speech]
     TTS --> Speaker[Speaker]
@@ -82,13 +89,12 @@ flowchart LR
 
 ## Tech stack
 
-Python · Gemini API · Ollama (Qwen2.5-7B) · faster-whisper · Vosk · edge-tts · Tkinter · Win32 API (ctypes) ·
+Python · Gemini API · faster-whisper · Vosk · edge-tts · Tkinter · Win32 API (ctypes) ·
 IMAP/SMTP · iCalendar · OpenCV · psutil
 
 ## Setup (Windows 10/11)
 
-1. Install **Python 3.11+** and, for offline mode, **[Ollama](https://ollama.com)** with
-   `ollama pull qwen2.5:7b-instruct`.
+1. Install **Python 3.11+**.
 2. Clone and install:
    ```powershell
    git clone https://github.com/<your-username>/jarvis-assistant.git
@@ -122,7 +128,7 @@ Run the tests with `python -m unittest discover tests`.
 - `.env` and `contacts.json` stay on your computer and are excluded by `.gitignore`. Only a salted hash of
   the password is stored.
 - Speech recognition runs locally. Commands, mail summaries and code you ask about are sent to the Gemini
-  API when online, or stay on your laptop with Ollama offline.
+  API. Offline commands are handled entirely on your laptop.
 - Jarvis never reads `.env` files, keys or files named like passwords, secrets or tokens.
 
 ## Limitations

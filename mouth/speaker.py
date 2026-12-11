@@ -6,6 +6,7 @@ import threading
 import subprocess
 import sys
 import tempfile
+import time
 
 import sounddevice as sd
 import soundfile as sf
@@ -83,11 +84,15 @@ def warm_cache(phrases):
             pass
 
 
+def _is_network_error(exc):
+    return isinstance(exc, (OSError, TimeoutError, asyncio.TimeoutError)) or "connect" in type(exc).__name__.lower()
+
+
 def _synthesize_online(text, audio_path, voice_name, rate, pitch):
     try:
         asyncio.run(asyncio.wait_for(_save_neural_speech(text, audio_path, voice_name, rate, pitch), timeout=30))
     except Exception as exc:
-        if voice_name == FALLBACK_VOICE:
+        if voice_name == FALLBACK_VOICE or _is_network_error(exc):  # another voice won't help offline
             _remove(audio_path)
             raise
         print(f"[Speech] Voice {voice_name} failed ({exc}); using {FALLBACK_VOICE}.")
@@ -186,19 +191,39 @@ def _speak_windows(text):
         raise RuntimeError(result.stderr.strip()[:300])
 
 
+NEURAL_RETRY_SECONDS = 60
+_neural_down_until = 0.0  # after the online voice fails, use the offline voice straight away for a while
+
+
+def _is_cached(text):
+    voice_name, rate, pitch = voice_settings()
+    if len(text) > CACHE_MAX_CHARS or len(split_sentences(text)) != 1:
+        return False
+    cache = _cache_path(text, voice_name, rate, pitch)
+    return os.path.isfile(cache) and os.path.getsize(cache) > 0
+
+
 def speak(text):
-    """Speak with an American neural voice, falling back to Windows SAPI offline."""
+    """Speak with an American neural voice, falling back to Windows SAPI offline.
+
+    When the neural voice has just failed (usually no internet), skip it for NEURAL_RETRY_SECONDS so
+    offline replies aren't delayed by another network timeout. Cached phrases still use the neural voice.
+    """
+    global _neural_down_until
     clean_phrase = sanitize_text(text)
     if not clean_phrase:
         return
 
-    try:
-        _speak_neural(clean_phrase)
-        return
-    except KeyboardInterrupt:
-        sys.exit(0)
-    except Exception as exc:
-        print(f"[Speech] Neural voice unavailable; using offline voice: {exc}")
+    if time.monotonic() >= _neural_down_until or _is_cached(clean_phrase):
+        try:
+            _speak_neural(clean_phrase)
+            _neural_down_until = 0.0
+            return
+        except KeyboardInterrupt:
+            sys.exit(0)
+        except Exception as exc:
+            _neural_down_until = time.monotonic() + NEURAL_RETRY_SECONDS
+            print(f"[Speech] Neural voice unavailable; using offline voice: {exc}")
 
     try:
         _speak_windows(clean_phrase)

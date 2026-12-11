@@ -123,11 +123,9 @@ class AgentRobustnessTests(unittest.TestCase):
         busy = RuntimeError("Gemini API returned HTTP 503: high demand")
         with patch.object(llm, "is_internet_available", return_value=True), \
                 patch.object(llm.time, "sleep"), \
-                patch.object(llm, "_request_gemini", side_effect=[busy, ("m", "ok")]) as gemini, \
-                patch.object(llm, "_request_ollama") as ollama:
+                patch.object(llm, "_request_gemini", side_effect=[busy, ("m", "ok")]) as gemini:
             self.assertEqual(llm.complete([{"role": "user", "content": "hi"}], "SYS"), ("ok", True))
         self.assertEqual(gemini.call_count, 2)
-        ollama.assert_not_called()
 
 
 class ExecuteTests(unittest.TestCase):
@@ -393,9 +391,8 @@ class CompleteTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"JARVIS_GEMINI_API_KEY": "", "OPENROUTER_API_KEY": "", "XAI_API_KEY": ""})
     def test_generate_text_raises_when_no_model_is_reachable(self):
-        with patch.object(llm, "_request_ollama", return_value=(None, "Ollama is down")):
-            with self.assertRaisesRegex(RuntimeError, "Ollama is down"):
-                llm.generate_text("write a poem")
+        with self.assertRaisesRegex(RuntimeError, "No AI provider is set up"):
+            llm.generate_text("write a poem")
 
 
 if __name__ == "__main__":

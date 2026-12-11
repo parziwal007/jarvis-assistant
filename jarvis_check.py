@@ -40,12 +40,11 @@ from brain import llm
 print("  Cloud providers with keys:", llm.get_cloud_provider_candidates() or "none")
 for provider in llm.get_cloud_provider_candidates():
     print(f"  {provider:10} reachable: {llm.is_internet_available(provider)}")
-print("  Ollama running:", llm.is_ollama_available())
 reply, ok = llm.complete([{"role": "user", "content": "Reply with exactly: pong"}], "You are a test.", max_tokens=200)
 print(f"  Test reply ({'OK' if ok else 'FAILED'}): {reply[:300]!r}")
 if not ok:
-    print("\n  >> No model answered. Fix the key/internet, or start Ollama and run:\n"
-          "     ollama pull qwen2.5:7b-instruct")
+    print("\n  >> No model answered. Check JARVIS_GEMINI_API_KEY in .env and your internet.\n"
+          "     Offline laptop commands still work without a model.")
     sys.exit(1)
 
 step("4. What does the agent plan for a task?")

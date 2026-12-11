@@ -66,7 +66,7 @@ def _run(task, work):
             _set_confirmation(outcome)
             task.status, task.result = "done", outcome.prompt
         else:
-            task.status, task.result = "done", str(outcome or "Done.")
+            task.status, task.result = "done", "" if outcome == "" else str(outcome or "Done.")
     if task.result:
         _report(task)
 

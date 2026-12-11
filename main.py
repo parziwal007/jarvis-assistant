@@ -191,11 +191,7 @@ def _handle_command(text_input, source="typed"):
                 f"{file_request['topic']}. Return only the essay text, without a preface or markdown fences."
             )
             content = llm.brain(essay_request)
-            if content.startswith((
-                "I cannot reach the local language model",
-                "The local language model is unavailable",
-                "Mainframe background computation hitch:",
-            )):
+            if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
                 return content, False
         if not content:
             return "Tell me what you would like written in the text file, Sarthak.", False

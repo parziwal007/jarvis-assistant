@@ -37,32 +37,28 @@ class BrainRoutingTests(TemporaryCacheTestCase):
     @patch.object(llm, "is_internet_available", return_value=True)
     @patch.object(llm, "_request_gemini", return_value=("gemini-3.5-flash-lite", "Gemini reply"))
     def test_uses_gemini_when_configured_and_reachable(self, request_gemini, _internet):
-        with patch.object(llm, "_request_ollama") as request_ollama:
-            response = llm.brain("Hello")
+        response = llm.brain("Hello")
 
         self.assertEqual(response, "Gemini reply")
         request_gemini.assert_called_once()
-        request_ollama.assert_not_called()
         self.assertEqual(llm.CONVERSATION_HISTORY[-1], {"role": "assistant", "content": "Gemini reply"})
 
     @patch.dict(os.environ, {"JARVIS_GEMINI_API_KEY": "test-key"})
     @patch.object(llm, "is_internet_available", return_value=False)
     @patch.object(llm, "_request_gemini")
-    @patch.object(llm, "_request_ollama", return_value=("qwen2.5:7b-instruct", "Local reply"))
-    def test_uses_ollama_when_offline(self, request_ollama, request_gemini, _internet):
+    def test_says_offline_when_no_provider_is_reachable(self, request_gemini, _internet):
         response = llm.brain("Hello")
 
-        self.assertEqual(response, "Local reply")
-        request_ollama.assert_called_once()
+        self.assertTrue(response.startswith(llm.OFFLINE_PREFIX))
         request_gemini.assert_not_called()
 
     @patch.dict(os.environ, {"JARVIS_GEMINI_API_KEY": "test-key"})
     @patch.object(llm, "is_internet_available", return_value=True)
     @patch.object(llm, "_request_gemini", side_effect=OSError("Gemini unavailable"))
-    @patch.object(llm, "_request_ollama", return_value=("qwen2.5:7b-instruct", "Local reply"))
-    def test_falls_back_to_ollama_when_gemini_fails(self, request_ollama, _request_gemini, _internet):
-        self.assertEqual(llm.brain("Hello"), "Local reply")
-        request_ollama.assert_called_once()
+    def test_complete_reports_a_failed_service_differently_from_offline(self, _request_gemini, _internet):
+        content, ok = llm.complete([{"role": "user", "content": "Hello"}], "SYS")
+        self.assertFalse(ok)
+        self.assertIn("didn't answer", content)
 
     @patch.dict(os.environ, {
         "OPENROUTER_API_KEY": "test-openrouter-key",
@@ -127,12 +123,12 @@ class BrainRoutingTests(TemporaryCacheTestCase):
             ["openrouter", "xai"],
         )
 
+    @patch.dict(os.environ, {"JARVIS_GEMINI_API_KEY": "", "OPENROUTER_API_KEY": "", "XAI_API_KEY": ""})
     @patch.object(llm, "is_internet_available", return_value=False)
-    @patch.object(llm, "_request_ollama", return_value=(None, "Ollama is unavailable"))
-    def test_returns_local_unavailable_message_without_caching(self, _request_ollama, _internet):
+    def test_returns_setup_message_without_caching(self, _internet):
         response = llm.brain("Hello")
 
-        self.assertEqual(response, "Ollama is unavailable")
+        self.assertIn("No AI provider is set up", response)
         self.assertEqual(llm.CONVERSATION_HISTORY, [])
         with closing(llm._open_cache_database()) as connection:
             count = connection.execute("SELECT COUNT(*) FROM response_cache").fetchone()[0]

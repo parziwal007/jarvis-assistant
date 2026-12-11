@@ -11,7 +11,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory, tasks
+from brain import llm, memory, offline, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -293,6 +293,8 @@ def handle(user_text, source="typed", allow_background=True):
     ]
     plan, content, ok = _plan(messages, spoken)
     if not ok:
+        if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
+            return _handle_offline(user_text, source, content)
         return content
 
     if plan is None:
@@ -312,6 +314,20 @@ def handle(user_text, source="typed", allow_background=True):
     if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
     return _execute(plan, content, messages, user_text, spoken)
+
+
+def _handle_offline(user_text, source, reason):
+    """No cloud model: run the command with the offline matcher, or keep it until the internet is back."""
+    result = offline.handle(user_text)
+    if result is not None:
+        if isinstance(result, str):
+            llm.remember_exchange(user_text, result)
+        return result
+    if source == "voice" and len(offline.normalise(user_text).split()) < 3:
+        return ""  # likely a fragment or background chatter; without the model, stay quiet
+    if not reason.startswith(llm.OFFLINE_PREFIX) or source == "routine":
+        return reason  # no AI provider configured, or a routine (it runs again next time)
+    return offline.queue_request(user_text, source)
 
 
 FOREGROUND_TOOLS = {"cancel_task", "list_tasks", "power_action", "confirm_delete", "send_pending", "delete_item"}
