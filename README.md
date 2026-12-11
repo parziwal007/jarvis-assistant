@@ -123,6 +123,9 @@ IMAP/SMTP · iCalendar · OpenCV · psutil
    python main.py
    ```
    `python jarvis_check.py` checks your setup if something doesn't work.
+   Jarvis opens in its HUD window (the `pywebview` package, which uses Edge WebView2 built into Windows).
+   Set `JARVIS_UI=classic` in `.env` for the older Tk window; Jarvis also falls back to it on its own if
+   pywebview or WebView2 is missing. Open `ui/web/index.html` in a browser to see a demo of the HUD.
 
 The multi-gigabyte Vosk fallback model in `model/` is not included. With the requirements installed,
 Jarvis uses faster-whisper by default and downloads its speech model on first run.
