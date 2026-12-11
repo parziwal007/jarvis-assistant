@@ -84,6 +84,7 @@ except ImportError:  # running the listener on its own
 audio_queue = queue.Queue()
 _muted = threading.Event()
 _busy = threading.Event()
+_transcribing = threading.Event()
 IS_JARVIS_AWAKE = False
 AWAKE_UNTIL = 0.0
 _noise_level = None
@@ -128,6 +129,12 @@ def is_unfinished(command):
 
 def is_awake():
     return IS_JARVIS_AWAKE
+
+
+def is_transcribing():
+    """True from the moment the user stops talking until their words are written out, so the window can
+    show that Jarvis heard them instead of looking idle for that second or so."""
+    return _transcribing.is_set()
 
 
 def normalize_transcript(text):
@@ -296,7 +303,10 @@ class WhisperEngine:
 
         model_name = os.getenv("JARVIS_WHISPER_MODEL", "base.en").strip() or "base.en"
         print(f"[Audio] Loading Whisper '{model_name}' (first run downloads it once)...")
-        self.model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        # ctranslate2's default uses 4 threads; 8 transcribes a command ~25% faster on this 16-thread laptop
+        # without hogging it (JARVIS_WHISPER_THREADS to change).
+        threads = int(os.getenv("JARVIS_WHISPER_THREADS", "0") or 0) or min(8, max(1, (os.cpu_count() or 2) // 2))
+        self.model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
         self.model_name = model_name
         # 1 = fastest; 5 = a little more accurate but 2-3x slower on a laptop CPU
         self.beam_size = max(1, int(os.getenv("JARVIS_WHISPER_BEAM", "1") or 1))
@@ -445,6 +455,7 @@ def listen():
                 utterance = segmenter.feed(block)
                 if utterance is None:
                     continue
+                _transcribing.set()
                 try:
                     started = time.time()
                     text = engine.transcribe(utterance)
@@ -453,6 +464,8 @@ def listen():
                 except Exception as exc:
                     print(f"[Audio] Transcription failed: {exc}")
                     continue
+                finally:
+                    _transcribing.clear()
                 if pending:
                     _, rest = split_wake_phrase(text)
                     result = f"{pending} {rest}".strip() if rest and rest not in HALLUCINATIONS else None
