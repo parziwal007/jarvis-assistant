@@ -20,6 +20,45 @@ RESULT_CHARS = 1500  # how much of one tool's output the planner sees again
 logger = logging.getLogger(__name__)
 
 
+LOCAL_RULES = (
+    "Rules:\n"
+    "- Information or conversation only: \"actions\": [] and the answer in \"reply\" (short spoken English, "
+    "no markdown).\n"
+    "- Laptop tasks: list the tool calls in order (at most {max_actions}) and set \"reply\" to one short line "
+    "about what you're doing. Never claim something already happened.\n"
+    "- Set \"done\": false only when you must see the results before the next step; you then get a "
+    "[Tool results] message and either continue or finish with no actions and a one-sentence summary.\n"
+    "- Long writing: pass an instruction in \"write_about\"; never write it yourself.\n"
+    "- \"Open X folder\" means open_folder; \"delete X\" means delete_item (it asks to confirm); \"close X\" "
+    "means close_app; \"click X\" means click_on; \"type X\" means type_text.\n"
+    "- run_powershell only when no tool fits; answer from its output in plain words.\n"
+    "- \"Remember that X\" means remember; also remember lasting facts the user mentions (never secrets).\n"
+    "- The internet is down: web, YouTube, email, WhatsApp, calendar and code review can't be used. If the "
+    "user needs one of those, say so in \"reply\" with no actions.\n"
+    "- Use only the listed tools and argument names, fill every required argument, and never do anything "
+    "the user did not ask for. If the request is unclear, ask one short question with no actions.\n"
+)
+
+
+def _local_planner_prompt(spoken=False):
+    """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
+    name = tools.user_name()
+    example = json.dumps({"actions": [{"tool": "set_volume", "args": {"level": 30}}],
+                          "reply": "Setting the volume to 30.", "done": True})
+    remembered = memory.prompt_section()
+    return (
+        f"You are Jarvis, {name}'s voice assistant on their Windows laptop, running offline. "
+        f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
+        f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
+        + (f"{remembered}\n\n" if remembered else "")
+        + "Respond with ONE JSON object and nothing else, in this shape:\n"
+        f"{example}\n\n"
+        + LOCAL_RULES.format(max_actions=MAX_ACTIONS)
+        + ("- This was heard by the microphone. If it clearly isn't meant for Jarvis, return "
+           "{\"actions\": [], \"reply\": \"\"}.\n" if spoken else "")
+    )
+
+
 def _planner_prompt(spoken=False):
     name = tools.user_name()
     example = json.dumps({
@@ -235,7 +274,8 @@ def _observation(results):
 
 def _plan(messages, spoken):
     """Returns (plan, raw_content, ok)."""
-    content, ok = llm.complete(list(messages), _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS, json_mode=True)
+    content, ok = llm.complete(list(messages), _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS,
+                               json_mode=True, local_prompt=_local_planner_prompt(spoken))
     if not ok:
         return None, content, False
     plan = parse_plan(content)
@@ -291,6 +331,12 @@ def handle(user_text, source="typed", allow_background=True):
         *llm.CONVERSATION_HISTORY[-llm.MAX_HISTORY_MESSAGES:],
         {"role": "user", "content": user_text},
     ]
+    if llm.offline_ai_available() and not llm.is_online():
+        quick = offline.handle(user_text)  # the instant rules first; the local model only when they don't match
+        if quick is not None:
+            if isinstance(quick, str):
+                llm.remember_exchange(user_text, quick)
+            return quick
     plan, content, ok = _plan(messages, spoken)
     if not ok:
         if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):

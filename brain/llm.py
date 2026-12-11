@@ -10,6 +10,8 @@ import urllib.parse
 import urllib.request
 from contextlib import closing
 
+from brain import local_model
+
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_XAI_MODEL = "grok-4.7"
@@ -364,6 +366,13 @@ def brain(user_query):
         except Exception as exc:
             logger.warning("%s request failed; trying the next available provider: %s", provider, exc)
 
+    if local_model.available():
+        try:
+            content = local_model.chat(messages, SYSTEM_PROMPT, CHAT_MAX_TOKENS)
+            _record_response(user_query, content)
+            return content
+        except local_model.LocalModelError as exc:
+            logger.warning("Local model failed: %s", exc)
     _announce_offline()
     return offline_message()
 
@@ -379,6 +388,11 @@ def offline_message():
             "need thinking. Laptop commands still work.")
 
 
+def offline_ai_available():
+    """True when the local model can take requests."""
+    return local_model.available()
+
+
 def is_online():
     """True when at least one configured cloud provider is reachable."""
     return any(is_internet_available(provider) for provider in get_cloud_provider_candidates())
@@ -388,10 +402,11 @@ LOCAL_MODEL_FAILURE_PREFIXES = (OFFLINE_PREFIX, "No AI provider is set up")
 
 
 def _announce_offline():
+    hint = local_model.setup_hint()
     if get_cloud_provider_candidates():
-        print("[LLM] Offline: no cloud provider is reachable")
+        print("[LLM] Offline: no cloud provider is reachable." + (f" {hint}" if hint else ""))
     else:
-        print("[LLM] No cloud API key configured")
+        print("[LLM] No cloud API key configured." + (f" {hint}" if hint else ""))
 
 
 def _with_retry(request, provider, others_available=False):
@@ -437,16 +452,17 @@ def _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others):
         return _request_gemini(messages, system_prompt, max_tokens, json_mode)
 
 
-def complete(messages, system_prompt, max_tokens=None, json_mode=False):
+def complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None):
+    """local_prompt: a shorter system prompt to use if the request falls back to the local model."""
     started = time.time()
     try:
-        return _complete(messages, system_prompt, max_tokens, json_mode)
+        return _complete(messages, system_prompt, max_tokens, json_mode, local_prompt)
     finally:
         print(f"[Timing] language model {time.time() - started:.1f}s")
 
 
-def _complete(messages, system_prompt, max_tokens=None, json_mode=False):
-    """Sends messages to the first working cloud provider.
+def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None):
+    """Sends messages to the first working cloud provider, then the local model (Gemma 4 via Ollama).
 
     Returns (content, ok). When ok is False, content is a user-facing error message.
     No caching and no conversation-history update: callers decide what to remember.
@@ -472,6 +488,13 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False):
                 mark_unreachable(provider)
             logger.warning("%s request failed; trying the next available provider: %s", provider, exc)
 
+    if local_model.available():
+        try:
+            content = local_model.chat(messages, local_prompt or system_prompt, max_tokens or CHAT_MAX_TOKENS, json_mode)
+            print(f"[LLM] Offline mode: answered by local {local_model.model_name()}")
+            return content, True
+        except local_model.LocalModelError as exc:
+            logger.warning("Local model failed: %s", exc)
     if tried:
         return "The AI service didn't answer just now. Please try again in a moment.", False
     _announce_offline()
@@ -496,17 +519,20 @@ def generate_text(instruction, max_tokens=None):
 
 
 def look_at_image(question, image_bytes, mime_type="image/png"):
-    """Asks Gemini about a picture (e.g. a screenshot). Raises RuntimeError when no vision model is available."""
-    if not os.getenv("JARVIS_GEMINI_API_KEY", "").strip():
-        raise RuntimeError("Looking at the screen needs a Gemini API key.")
-    if not is_internet_available("gemini"):
-        raise RuntimeError("Looking at the screen needs the internet.")
+    """Asks Gemini (or the local Gemma 4 offline) about a picture. Raises RuntimeError when neither is available."""
     prompt = ("You are looking at a screenshot of the user's Windows screen for their voice assistant. Answer "
               "the question in one to three short spoken sentences, no markdown. Name buttons and fields "
               "exactly as written on screen.")
     message = {"role": "user", "content": question, "images": [(mime_type, image_bytes)]}
-    _, content = _gemini_with_backup([message], prompt, CHAT_MAX_TOKENS, False, False)
-    return content.strip()
+    if os.getenv("JARVIS_GEMINI_API_KEY", "").strip() and is_internet_available("gemini"):
+        _, content = _gemini_with_backup([message], prompt, CHAT_MAX_TOKENS, False, False)
+        return content.strip()
+    if local_model.available():
+        try:
+            return local_model.chat([message], prompt, CHAT_MAX_TOKENS).strip()
+        except local_model.LocalModelError as exc:
+            raise RuntimeError(str(exc)) from exc
+    raise RuntimeError("Looking at the screen needs the internet or the local model.")
 
 
 def remember_exchange(user_query, reply):

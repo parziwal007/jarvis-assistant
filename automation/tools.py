@@ -2344,9 +2344,19 @@ TOOLS = {
 }
 
 
-def describe_tools():
+# Tools that can't work without the internet; the offline (local model) planner doesn't see them.
+ONLINE_ONLY_TOOLS = {
+    "spotify_play", "open_website", "web_search", "youtube_play", "youtube_search", "draft_email", "check_email",
+    "reply_to_email", "send_pending", "schedule_event", "get_schedule", "whatsapp_message", "private_browse",
+    "close_tab", "set_availability", "review_code",
+}
+
+
+def describe_tools(names=None):
     lines = []
     for name, tool in TOOLS.items():
+        if names is not None and name not in names:
+            continue
         if tool.params:
             args = ", ".join(
                 f"{arg} ({kind}{', required' if required else ''}: {hint})"
@@ -2356,6 +2366,10 @@ def describe_tools():
             args = "no args"
         lines.append(f"- {name}: {tool.description} Args: {args}")
     return "\n".join(lines)
+
+
+def offline_tool_names():
+    return [name for name in TOOLS if name not in ONLINE_ONLY_TOOLS]
 
 
 def _coerce(value, kind):
