@@ -11,7 +11,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm
+from brain import llm, memory
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -30,11 +30,14 @@ def _planner_prompt(spoken=False):
         "done": True,
     })
     now = datetime.datetime.now()
+    remembered = memory.prompt_section()
+    remembered = f"{remembered}\n\n" if remembered else ""
     return (
         f"You are Jarvis, {name}'s voice-controlled personal assistant running on their Windows laptop. "
         f"Current local date and time: {now:%A %d %B %Y, %I:%M %p}. "
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"
+        f"{remembered}"
         "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         "Rules:\n"
@@ -114,6 +117,10 @@ def _planner_prompt(spoken=False):
         "(for example web_search needs \"query\"). Never do anything the user did not ask for.\n"
         "- If the request is unclear or missing something essential, ask one short question in \"reply\" "
         "with no actions.\n"
+        "- Memory: \"remember that X\" means remember. When the user mentions a lasting fact or preference "
+        "(their people, projects, routines, likes; not one-off requests), also call remember with one "
+        "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
+        "Never store passwords, codes or other secrets.\n"
         f"- Address the user as {name} occasionally, not in every reply."
         + ("\n- This request was heard by the microphone, which also picks up other people talking. If it is "
            "clearly not meant for Jarvis (a fragment, filler, or someone talking to another person, e.g. "
