@@ -294,6 +294,9 @@ class JarvisApp:
             return "error"
         if self.security is not None and self.security.is_locked():
             return "locked"
+        is_transcribing = getattr(self.listener, "is_transcribing", None)
+        if is_transcribing and is_transcribing():
+            return "thinking"  # heard you; writing your words out
         is_awake = getattr(self.listener, "is_awake", None)
         if is_awake and is_awake():
             return "listening"

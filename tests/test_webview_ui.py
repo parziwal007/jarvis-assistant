@@ -154,3 +154,19 @@ class JarvisAppTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TranscribingStateTests(unittest.TestCase):
+    def test_shows_thinking_while_words_are_written_out(self):
+        class Listener(FakeListener):
+            transcribing = True
+
+            def is_transcribing(self):
+                return self.transcribing
+
+        listener = Listener()
+        app = webview_ui.JarvisApp(lambda text, source: ("", False), listener, lambda text: None)
+        app.security = None
+        self.assertEqual(app._resting_state(), "thinking")
+        listener.transcribing = False
+        self.assertEqual(app._resting_state(), "idle")
