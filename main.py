@@ -229,6 +229,17 @@ def main():
 
     print("[Startup Matrix] Phase 3: Loading desktop interface and speech listener...")
     from ears import listener
+    from ui import webview_ui
+
+    if webview_ui.available():
+        try:
+            webview_ui.run_ui(handle_command, listener, speaker.speak)
+            print("[Shutdown] Jarvis window closed.")
+            return
+        except Exception as exc:  # e.g. WebView2 missing: fall back to the classic window
+            print(f"[UI] Modern window unavailable ({exc}); using the classic window.")
+    else:
+        print("[UI] Using the classic window (pip install pywebview for the new one).")
     from desktop_ui import run_ui
 
     run_ui(handle_command, listener, speaker.speak)
