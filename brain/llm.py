@@ -479,10 +479,10 @@ def _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others):
         return _request_gemini(messages, system_prompt, max_tokens, json_mode)
     except RuntimeError as exc:
         if str(exc).startswith(GEMINI_EMPTY_PREFIX) and "finishReason=MAX_TOKENS" not in str(exc):
-            # A one-off bad answer (e.g. MALFORMED_FUNCTION_CALL): asking again usually works, and is far
-            # quicker than falling back to the local model.
+            # A one-off bad answer (e.g. MALFORMED_FUNCTION_CALL): asking the same fast model again usually
+            # works in a second or two, far quicker than the backup model or the local one.
             print(f"[LLM] {exc} Asking again...")
-            return _request_gemini(messages, system_prompt, max_tokens, json_mode, model=backup or None)
+            return _request_gemini(messages, system_prompt, max_tokens, json_mode)
         busy = "HTTP 503" in str(exc) or "HTTP 429" in str(exc)
         if not busy or not backup:
             if busy:
