@@ -185,6 +185,9 @@ class JarvisApp:
                 tasks.start(f"Queued: {request}", lambda cancel: agent.handle(request, source, allow_background=False))
 
             offline.start_watcher(llm.is_online, run_queued)
+            from brain import local_model
+
+            local_model.start_preloader(llm.is_online)  # load Gemma as soon as the internet drops
             restored = tools.restore_reminders()
             if restored:
                 print(f"[Schedule] Restored {restored} reminder(s) for upcoming events.")
