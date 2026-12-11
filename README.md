@@ -100,6 +100,11 @@ IMAP/SMTP · iCalendar · OpenCV · psutil
    python main.py
    ```
    `python jarvis_check.py` checks your setup if something doesn't work.
+6. Optional, a one-click shortcut: `python make_shortcut.py` adds **Jarvis** (with an arc-reactor icon) to
+   your Desktop and Start menu. It opens Jarvis with no console window (output goes to
+   `jarvis_mainframe.log`), brings the window forward if Jarvis is already open, and when you close the
+   window Jarvis exits completely and unloads the local Gemma model. Nothing runs at login.
+   `python make_shortcut.py --remove` takes the shortcuts away.
 
 The multi-gigabyte Vosk fallback model in `model/` is not included. With the requirements installed,
 Jarvis uses faster-whisper by default and downloads its speech model on first run.
