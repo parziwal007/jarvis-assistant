@@ -26,6 +26,31 @@ def sanitize_text(text):
     return " ".join(text.split()).strip()
 
 
+_PATH = re.compile(r"\b[A-Za-z]:\\(?:[^\\\s:*?\"<>|]+\\)*([^\\:*?\"<>|\r\n]+?)(?=[\s,;)]*(?:$|[\s,;)])|\.(?:\s|$))")
+_URL = re.compile(r"https?://(?:www\.)?([^/\s]+)[^\s]*", re.IGNORECASE)
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+
+
+def speakable(text):
+    """Turns what Jarvis shows on screen into what sounds natural out loud.
+
+    The window still shows the full text; the voice skips markdown symbols, says "Sun_Essay.txt" instead of
+    a whole C:\\Users\\... path, and "youtube.com" instead of a long link.
+    """
+    if not text:
+        return ""
+    text = _URL.sub(lambda m: m.group(1), text)
+    text = _PATH.sub(lambda m: m.group(1).strip(), text)
+    text = _EMOJI.sub("", text)
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    text = re.sub(r"(\*\*|__|`)", "", text)
+    text = re.sub(r"(?m)^\s*#{1,6}\s*", "", text)
+    # Bullets and numbered lines become sentences instead of being read as "dash" or run together.
+    text = re.sub(r"(?m)^\s*(?:[-*\u2022]|\d+[.)])\s+(.*?)[.!?]?\s*$", r"\1.", text)
+    text = re.sub(r"(?<![\w*])\*(\w[^*\n]*?)\*(?![\w*])", r"\1", text)  # *italic*
+    return text
+
+
 FALLBACK_VOICE = "en-US-GuyNeural"
 
 
@@ -304,7 +329,7 @@ def speak(text):
     global _current_text
     _stop_requested.clear()
     unduck()
-    clean_phrase = sanitize_text(text)
+    clean_phrase = sanitize_text(speakable(text))
     if not clean_phrase:
         return
     _current_text = clean_phrase

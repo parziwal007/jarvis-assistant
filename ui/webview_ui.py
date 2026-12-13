@@ -29,9 +29,17 @@ STEP_NAMES = {
     "set_volume": "Setting volume", "set_brightness": "Setting brightness", "take_screenshot": "Taking a screenshot",
     "system_status": "Checking the laptop", "top_processes": "Checking what's running", "search_in_files": "Searching files",
 }
+ACK_DELAY = 1.2  # seconds of silent work before Jarvis says what it's doing
 STOP_WORDS = {"stop", "stop it", "stop talking", "stop reading", "stop speaking", "be quiet", "quiet", "shut up",
               "enough", "that's enough", "thats enough", "ok stop", "okay stop", "jarvis stop", "stop jarvis"}
 PRIVATE_ARGS = {"text", "body", "message", "content", "password", "reply"}  # never shown on a step
+
+
+def same_words(a, b):
+    """'Done.' and 'done' are the same thing to say."""
+    def words(text):
+        return " ".join("".join(c if c.isalnum() else " " for c in str(text or "").lower()).split())
+    return bool(words(a)) and words(a) == words(b)
 
 
 def step_label(tool, args):
@@ -82,6 +90,8 @@ class Job:
         self.cancel = threading.Event()
         self.thread = None
         self.counted = False  # counted in JarvisApp.busy until it finishes or is interrupted
+        self.answered = threading.Event()  # the final answer is ready
+        self.acknowledged = ""  # what Jarvis already said while working ("Opening your mail.")
 
 
 class JarvisApp:
@@ -185,6 +195,7 @@ class JarvisApp:
             from brain import agent, routines
 
             agent.step_listener = self._on_step
+            agent.ack_listener = self._on_ack
 
             def run_routine(request):
                 tasks.start(f"Routine: {request}", lambda cancel: agent.handle(request, "routine", allow_background=False))
@@ -209,11 +220,12 @@ class JarvisApp:
 
         try:
             from automation import tools
+            from brain import persona
             from mouth import speaker as speaker_module
 
             if hasattr(speaker_module, "warm_cache"):
                 speaker_module.warm_cache([
-                    f"Yes, {tools.user_name()}?", "Toggled play and pause.", "Toggled mute.", "Sent.",
+                    *persona.wake_replies(tools.user_name()), "Toggled play and pause.", "Toggled mute.", "Sent.",
                     "Okay, I won't send it.", "Okay.", "Closed the tab.", "Skipping to the next track.", "Email sent.",
                 ])
         except Exception:
@@ -360,6 +372,25 @@ class JarvisApp:
                     set_muted(False)
                 self._change_busy(-1)
 
+    def _on_ack(self, text):
+        """The agent is about to work on something. If it takes more than a moment, say so, the way a person
+        says "on it" instead of going quiet; quick actions just give their result."""
+        job = self.current_job
+        if job is None or threading.current_thread() is not job.thread:
+            return
+
+        def later():
+            if job.answered.wait(ACK_DELAY) or job.cancel.is_set():
+                return
+            job.acknowledged = text
+            self.emit("reply", {"text": text, "interim": True})
+            try:
+                self._say(text, job)
+            except Exception as exc:
+                print(f"[Speech] {exc}")
+
+        threading.Thread(target=later, daemon=True).start()
+
     def _on_step(self, tool, args, status):
         job = self.current_job
         if job is None or threading.current_thread() is not job.thread or job.cancel.is_set():
@@ -440,14 +471,17 @@ class JarvisApp:
         try:
             response, should_close = self.handle_command(text, source=source)
         except Exception as exc:
-            response, should_close = f"I am sorry, {self.user}. I encountered an error: {exc}", False
+            response, should_close = f"Sorry, {self.user}, something went wrong there: {exc}", False
+        job.answered.set()
 
         if job.cancel.is_set():
             if response:
                 print(f"[Jarvis] (interrupted, not said) {response}")
             return  # interrupt() already released it
 
-        if response:
+        if response and same_words(response, job.acknowledged):
+            self.emit("thinking", False)  # already said it while working; don't repeat it
+        elif response:
             print(f"[Jarvis] {response}")
             self.emit("reply", {"text": response})
             try:
@@ -548,6 +582,7 @@ class JarvisApp:
             from brain import agent
 
             agent.step_listener = None
+            agent.ack_listener = None
         except Exception:
             pass
         if getattr(self, "mail_watcher", None):

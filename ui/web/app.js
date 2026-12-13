@@ -6,7 +6,7 @@
  *   user     {text, via}              a command the user typed or said
  *   thinking true / false             show or clear the "processing" line
  *   step     {label, status}          a tool step in the work log ("run" | "ok" | "fail")
- *   reply    {text}                   Jarvis's answer, typed out like a terminal
+ *   reply    {text, interim}          Jarvis's answer, typed out like a terminal (interim: "on it" while working)
  *   status   {online, model, locked, cpu, ram, cmds, user}
  *   tasks    [{id, title, status, seconds}]
  *   memory   [{text, added}]
@@ -272,20 +272,24 @@
       .trim();
   }
 
-  function reply(text) {
-    queue.push(plain(text));
+  function reply(text, interim) {
+    queue.push({ text: plain(text), interim: !!interim });
     if (!typing) nextReply();
   }
 
   function nextReply() {
     if (!queue.length) { typing = null; return; }
-    const text = queue.shift();
+    const { text, interim } = queue.shift();
     const el = openEntry();
-    live = null;
     const think = el.querySelector(".think-line");
     if (think) think.remove();
-    el.querySelectorAll(".step.run").forEach((r) => { r.className = "step ok"; r.querySelector(".mark").textContent = "[✓]"; });
+    // "On it" while working keeps the entry open for the steps and the result that follow.
+    if (!interim) {
+      live = null;
+      el.querySelectorAll(".step.run").forEach((r) => { r.className = "step ok"; r.querySelector(".mark").textContent = "[✓]"; });
+    }
     const box = el.querySelector(".text");
+    if (box.textContent) box.appendChild(document.createElement("br"));
     const node = document.createTextNode("");
     const cursor = document.createElement("span");
     cursor.className = "cursor";
@@ -421,7 +425,7 @@
     user: (p) => addUser(p.text, p.via),
     thinking: (p) => thinking(p !== false),
     step: (p) => step(p.label, p.status),
-    reply: (p) => reply(p.text),
+    reply: (p) => reply(p.text, p.interim),
     status: setStatus,
     tasks: setTasks,
     memory: setMemory,

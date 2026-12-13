@@ -29,3 +29,20 @@ def chat_prompt():
 
     remembered = memory.prompt_section()
     return personality() + (f"\n\n{remembered}" if remembered else "")
+
+
+def wake_replies(name):
+    """Ways to answer "Jarvis?": short, and not the same words every time."""
+    return [f"Yes, {name}?", "I'm here.", "Go ahead.", f"What do you need, {name}?", "Listening."]
+
+
+_last_wake = None
+
+
+def wake_reply(name):
+    import random
+
+    global _last_wake
+    choices = [reply for reply in wake_replies(name) if reply != _last_wake]
+    _last_wake = random.choice(choices)
+    return _last_wake

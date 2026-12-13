@@ -182,6 +182,9 @@ def _planner_prompt(spoken=False):
         "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
         "Never store passwords, codes or other secrets.\n"
         f"- Address the user as {name} occasionally, not in every reply."
+        + ("\n- Your \"reply\" will be spoken aloud, so say it the way a person talks: contractions, no "
+           "headings or bullet points, no reading out paths, links or code, and usually under 30 words. Offer "
+           "more detail only if they ask; they can cut you off any time." if spoken else "")
         + ("\n- This request was heard by the microphone, which also picks up other people talking. If it is "
            "clearly not meant for Jarvis (a fragment, filler, or someone talking to another person, e.g. "
            "\"uh-huh what's all that\"), return {\"actions\": [], \"reply\": \"\"} so Jarvis stays quiet."
@@ -322,6 +325,19 @@ def _cancel_event():
 step_listener = None
 
 
+# The window sets this to hear what Jarvis is about to do ("Writing your essay on the sun in Notepad."),
+# so it can say it out loud if the work takes more than a moment. ack_listener(text); must never raise.
+ack_listener = None
+
+
+def _report_ack(text):
+    if ack_listener is not None and text:
+        try:
+            ack_listener(text)
+        except Exception:
+            pass
+
+
 def _report_step(tool, args, status):
     if step_listener is not None:
         try:
@@ -401,6 +417,7 @@ def _handle(user_text, source, allow_background, cancel):
 
     if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
+    _report_ack(plan["reply"])
     return _execute(plan, content, messages, user_text, spoken, cancel)
 
 
