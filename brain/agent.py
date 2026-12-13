@@ -7,6 +7,7 @@ come back with no actions, and "reply" is the answer.
 """
 import datetime
 import json
+import threading
 import logging
 import re
 
@@ -303,6 +304,19 @@ class Cancelled(Exception):
     pass
 
 
+_local = threading.local()
+
+
+def set_cancel_event(event):
+    """The window calls this on the thread that runs a command: once event is set (the user interrupted
+    with something new), the request stops before its next step instead of carrying on unseen."""
+    _local.cancel = event
+
+
+def _cancel_event():
+    return getattr(_local, "cancel", None)
+
+
 # The window sets this to show each tool step as it runs: step_listener(tool, args, status), where status
 # is "run", "ok" or "fail". It must never raise into the agent.
 step_listener = None
@@ -343,6 +357,15 @@ def handle(user_text, source="typed", allow_background=True):
     Works in rounds: the model plans some actions; if it marked the plan "done": false, it sees the results
     and plans again (up to MAX_ROUNDS), then finishes with a short summary.
     """
+    cancel = _cancel_event()
+    try:
+        return _handle(user_text, source, allow_background, cancel)
+    except Cancelled:
+        print("[Agent] Interrupted; dropping this request.")
+        return ""
+
+
+def _handle(user_text, source, allow_background, cancel):
     spoken = source == "voice"
     messages = [
         *llm.CONVERSATION_HISTORY[-llm.MAX_HISTORY_MESSAGES:],
@@ -355,6 +378,8 @@ def handle(user_text, source="typed", allow_background=True):
                 llm.remember_exchange(user_text, quick)
             return quick
     plan, content, ok = _plan(messages, spoken)
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()  # the user moved on while the model was thinking
     if not ok:
         if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
             return _handle_offline(user_text, source, content)
@@ -376,7 +401,7 @@ def handle(user_text, source="typed", allow_background=True):
 
     if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
-    return _execute(plan, content, messages, user_text, spoken)
+    return _execute(plan, content, messages, user_text, spoken, cancel)
 
 
 def _handle_offline(user_text, source, reason):
@@ -448,6 +473,8 @@ def _execute(plan, content, messages, user_text, spoken, cancel=None):
         observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
         messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
         next_plan, content, ok = _plan(messages, spoken)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         if not ok or next_plan is None:
             said.extend(outcomes)
             if error:
