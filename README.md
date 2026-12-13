@@ -34,6 +34,15 @@ volume, camera and more.
 - **Remembers you, online and offline.** "Remember that my sister is Priya" (or facts it picks up on its own)
   go into `jarvis_memory.json`, which every prompt sees (cloud, local Gemma and plain chat) and the offline
   rules read and write. Recent conversation is kept in `jarvis_history.json`, so it survives restarts. "What do you know about me?", "forget Priya".
+- **Learns skills from you.** Teach him a workflow ("when I say start my day, open VS Code and read my
+  schedule"), correct him ("no, next time open Spotify last") and he keeps it as a skill: a small Markdown
+  file in `jarvis_skills/` you can read or edit by hand. Matching skills go into the planner prompt, a step
+  that fails while following one is noted so he avoids it next time, and after a multi-step task he offers to
+  save it as a skill (nothing is saved without your yes). "What skills do you have?", "show the start my day
+  skill", "forget the focus skill" (forgotten skills are kept in `jarvis_skills/.forgotten`). Skills are
+  instructions only: they run through the normal tools, so deletes and system changes still need CONFIRM, and
+  Jarvis never rewrites his own code. Plugins can call `brain.skills.register_plugin_skill()` so he learns
+  when to use their tools.
 - **Works online and offline.** Gemini API when online, with a backup Gemini model when it's busy. Offline,
   speech recognition (Whisper) stays local and requests go through three layers: instant built-in rules
   for common commands ("turn off Wi-Fi and set brightness to 30", "what's slowing my laptop"), then
