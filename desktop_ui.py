@@ -295,12 +295,13 @@ class JarvisWindow:
 
         try:
             from automation import tools
+            from brain import persona
             from mouth import speaker as speaker_module
         except ImportError:
             speaker_module = None
         if speaker_module is not None and hasattr(speaker_module, "warm_cache"):
             phrases = [
-                f"Yes, {tools.user_name()}?", "Toggled play and pause.", "Toggled mute.", "Sent.",
+                *persona.wake_replies(tools.user_name()), "Toggled play and pause.", "Toggled mute.", "Sent.",
                 "Okay, I won't send it.", "Okay.", "Closed the tab.", "Skipping to the next track.", "Email sent.",
             ]
             threading.Thread(target=speaker_module.warm_cache, args=(phrases,), daemon=True).start()
@@ -653,7 +654,7 @@ class JarvisWindow:
             try:
                 response, should_close = self.handle_command(text, source=source)
             except Exception as exc:
-                response, should_close = f"I am sorry, {self.user}. I encountered an error: {exc}", False
+                response, should_close = f"Sorry, {self.user}, something went wrong there: {exc}", False
 
             if response:
                 print(f"[Jarvis] {response}")

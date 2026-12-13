@@ -7,6 +7,7 @@ come back with no actions, and "reply" is the answer.
 """
 import datetime
 import json
+import threading
 import logging
 import re
 
@@ -181,6 +182,9 @@ def _planner_prompt(spoken=False):
         "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
         "Never store passwords, codes or other secrets.\n"
         f"- Address the user as {name} occasionally, not in every reply."
+        + ("\n- Your \"reply\" will be spoken aloud, so say it the way a person talks: contractions, no "
+           "headings or bullet points, no reading out paths, links or code, and usually under 30 words. Offer "
+           "more detail only if they ask; they can cut you off any time." if spoken else "")
         + ("\n- This request was heard by the microphone, which also picks up other people talking. If it is "
            "clearly not meant for Jarvis (a fragment, filler, or someone talking to another person, e.g. "
            "\"uh-huh what's all that\"), return {\"actions\": [], \"reply\": \"\"} so Jarvis stays quiet."
@@ -303,9 +307,35 @@ class Cancelled(Exception):
     pass
 
 
+_local = threading.local()
+
+
+def set_cancel_event(event):
+    """The window calls this on the thread that runs a command: once event is set (the user interrupted
+    with something new), the request stops before its next step instead of carrying on unseen."""
+    _local.cancel = event
+
+
+def _cancel_event():
+    return getattr(_local, "cancel", None)
+
+
 # The window sets this to show each tool step as it runs: step_listener(tool, args, status), where status
 # is "run", "ok" or "fail". It must never raise into the agent.
 step_listener = None
+
+
+# The window sets this to hear what Jarvis is about to do ("Writing your essay on the sun in Notepad."),
+# so it can say it out loud if the work takes more than a moment. ack_listener(text); must never raise.
+ack_listener = None
+
+
+def _report_ack(text):
+    if ack_listener is not None and text:
+        try:
+            ack_listener(text)
+        except Exception:
+            pass
 
 
 def _report_step(tool, args, status):
@@ -343,6 +373,15 @@ def handle(user_text, source="typed", allow_background=True):
     Works in rounds: the model plans some actions; if it marked the plan "done": false, it sees the results
     and plans again (up to MAX_ROUNDS), then finishes with a short summary.
     """
+    cancel = _cancel_event()
+    try:
+        return _handle(user_text, source, allow_background, cancel)
+    except Cancelled:
+        print("[Agent] Interrupted; dropping this request.")
+        return ""
+
+
+def _handle(user_text, source, allow_background, cancel):
     spoken = source == "voice"
     messages = [
         *llm.CONVERSATION_HISTORY[-llm.MAX_HISTORY_MESSAGES:],
@@ -355,6 +394,8 @@ def handle(user_text, source="typed", allow_background=True):
                 llm.remember_exchange(user_text, quick)
             return quick
     plan, content, ok = _plan(messages, spoken)
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()  # the user moved on while the model was thinking
     if not ok:
         if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
             return _handle_offline(user_text, source, content)
@@ -376,7 +417,8 @@ def handle(user_text, source="typed", allow_background=True):
 
     if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
-    return _execute(plan, content, messages, user_text, spoken)
+    _report_ack(plan["reply"])
+    return _execute(plan, content, messages, user_text, spoken, cancel)
 
 
 def _handle_offline(user_text, source, reason):
@@ -448,6 +490,8 @@ def _execute(plan, content, messages, user_text, spoken, cancel=None):
         observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
         messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
         next_plan, content, ok = _plan(messages, spoken)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         if not ok or next_plan is None:
             said.extend(outcomes)
             if error:

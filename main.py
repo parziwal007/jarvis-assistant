@@ -22,6 +22,7 @@ from brain import llm
 from mouth import speaker
 from brain import agent
 from brain import tasks
+from brain import persona
 from automation import security
 
 def _install_crash_logger():
@@ -166,13 +167,13 @@ def _handle_command(text_input, source="typed"):
     if any(phrase in user_text for phrase in [
         "terminate task", "termination", "stop jarvis", "turn off jarvis", "shutdown jarvis", "goodbye jarvis"
     ]) or user_text.strip(" .!") in {"terminate", "exit", "quit", "close jarvis", "exit jarvis", "bye jarvis"}:
-        return f"Understood, {USER_TITLE}. I shall take my leave now.", True
+        return f"Goodbye, {USER_TITLE}.", True
 
     if text_input == "WAKE_SIGNAL_CONFIRMED":
-        return f"Yes, {USER_TITLE}?", False
+        return persona.wake_reply(USER_TITLE), False
 
     if text_input == "SLEEP_SIGNAL_CONFIRMED":
-        return f"Certainly, {USER_TITLE}. I shall wait quietly until you need me.", False
+        return f"Okay, {USER_TITLE}. Say my name when you need me.", False
 
     if user_text.startswith("the "):
         text_input = text_input[4:].strip()
@@ -206,7 +207,7 @@ def _handle_command(text_input, source="typed"):
         _PENDING_ACTION = action_response
         return action_response.prompt, False
     if action_response == "termination":
-        return f"Understood, {USER_TITLE}. I shall take my leave now.", True
+        return f"Goodbye, {USER_TITLE}.", True
 
     if action_response:
         return personalize_response(action_response), False

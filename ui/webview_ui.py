@@ -29,9 +29,18 @@ STEP_NAMES = {
     "set_volume": "Setting volume", "set_brightness": "Setting brightness", "take_screenshot": "Taking a screenshot",
     "system_status": "Checking the laptop", "top_processes": "Checking what's running", "search_in_files": "Searching files",
 }
+ACK_DELAY = 1.2  # seconds of silent work before Jarvis says what it's doing
+FILLER_DELAY = 2.5  # seconds with no answer to a spoken request before a short "one sec"
 STOP_WORDS = {"stop", "stop it", "stop talking", "stop reading", "stop speaking", "be quiet", "quiet", "shut up",
               "enough", "that's enough", "thats enough", "ok stop", "okay stop", "jarvis stop", "stop jarvis"}
 PRIVATE_ARGS = {"text", "body", "message", "content", "password", "reply"}  # never shown on a step
+
+
+def same_words(a, b):
+    """'Done.' and 'done' are the same thing to say."""
+    def words(text):
+        return " ".join("".join(c if c.isalnum() else " " for c in str(text or "").lower()).split())
+    return bool(words(a)) and words(a) == words(b)
 
 
 def step_label(tool, args):
@@ -74,6 +83,19 @@ class JarvisBridge:
         return True
 
 
+class Job:
+    """One command being answered. Cancelled when the user says or types something new first."""
+
+    def __init__(self, source, text):
+        self.source, self.text = source, text
+        self.cancel = threading.Event()
+        self.thread = None
+        self.counted = False  # counted in JarvisApp.busy until it finishes or is interrupted
+        self.answered = threading.Event()  # the final answer is ready
+        self.acknowledged = ""  # what Jarvis already said while working ("Opening your mail.")
+        self.planned = threading.Event()  # the AI has decided what to do (an acknowledgement may follow)
+
+
 class JarvisApp:
     def __init__(self, handle_command, listener, speak):
         self.handle_command = handle_command
@@ -91,6 +113,9 @@ class JarvisApp:
         self.online = None
         self.commands_done = 0
         self.command_thread = None
+        self.current_job = None
+        self._speaking = False
+        self._job_lock = threading.Lock()
         self._started = False
         self._last_tasks = None
         self._memory_stamp = None
@@ -172,6 +197,7 @@ class JarvisApp:
             from brain import agent, routines
 
             agent.step_listener = self._on_step
+            agent.ack_listener = self._on_ack
 
             def run_routine(request):
                 tasks.start(f"Routine: {request}", lambda cancel: agent.handle(request, "routine", allow_background=False))
@@ -196,11 +222,12 @@ class JarvisApp:
 
         try:
             from automation import tools
+            from brain import persona
             from mouth import speaker as speaker_module
 
             if hasattr(speaker_module, "warm_cache"):
                 speaker_module.warm_cache([
-                    f"Yes, {tools.user_name()}?", "Toggled play and pause.", "Toggled mute.", "Sent.",
+                    *persona.wake_replies(tools.user_name()), *persona.FILLERS, "Toggled play and pause.", "Toggled mute.", "Sent.",
                     "Okay, I won't send it.", "Okay.", "Closed the tab.", "Skipping to the next track.", "Email sent.",
                 ])
         except Exception:
@@ -239,14 +266,58 @@ class JarvisApp:
             return
         # While Jarvis reads something long (an essay), the command loop is busy speaking, so "stop" is
         # handled here at once instead of waiting in the queue until the reading ends.
-        if " ".join(text.lower().strip(" .!").split()) in STOP_WORDS and self.stop_speaking():
-            self.emit("user", {"text": text, "via": "typed"})
+        self._take_input("typed", text)
+
+    def _take_input(self, source, text):
+        """Anything new from the user cuts Jarvis off: it stops talking, drops the reply it was still
+        working on, and answers this instead. A bare "stop" just silences it."""
+        interrupted = self.interrupt()
+        if interrupted and " ".join(text.lower().strip(" .!?").split()) in STOP_WORDS:
+            shown = self.security.hide(text) if self.security is not None else text
+            self.emit("user", {"text": shown, "via": source})
             return
-        self.commands.put(("typed", text))
+        self.commands.put((source, text))
+
+    def interrupt(self):
+        """Stops the current speech and abandons the command in progress. True if there was either."""
+        stopped = self.stop_speaking()
+        with self._job_lock:
+            job = self.current_job
+            cancelled = job is not None and not job.cancel.is_set()
+            if cancelled:
+                job.cancel.set()
+                self._release(job)
+        if cancelled and not stopped:
+            print("[Jarvis] Interrupted; dropping the reply in progress.")
+            self.emit("thinking", False)
+        return stopped or cancelled
+
+    def on_barge_in(self, event):
+        """From the listener while Jarvis speaks: "start" = someone may be talking over Jarvis, "cancel" =
+        it was noise or echo, "confirm" = real words (the command itself arrives through listen())."""
+        speaker = self._speaker_module()
+        if event == "start":
+            if speaker is not None and hasattr(speaker, "duck"):
+                speaker.duck()
+        elif event == "cancel":
+            if speaker is not None and hasattr(speaker, "unduck"):
+                speaker.unduck()
+        elif event == "confirm":
+            self.stop_speaking()
+
+    def _speaker_module(self):
+        if hasattr(self.speak, "duck"):
+            return self.speak
+        try:
+            from mouth import speaker
+
+            return speaker
+        except Exception:
+            return None
 
     def stop_speaking(self):
         """Cuts off the current speech. Returns True if Jarvis was speaking."""
-        if self.state != "speaking":
+        if self.state != "speaking" and not self._speaking:
             return False
         stop = getattr(self.speak, "stop", None)
         if stop is None:
@@ -267,25 +338,80 @@ class JarvisApp:
     def _change_busy(self, delta):
         with self._busy_lock:
             self.busy += delta
+            busy = self.busy > 0
+        set_busy = getattr(self.listener, "set_busy", None)
+        if set_busy and delta:
+            try:
+                set_busy(busy)
+            except Exception:
+                pass
 
-    def _say(self, text):
-        """Speaks with the microphone muted so Jarvis doesn't hear itself."""
+    def _release(self, job):
+        """Stops counting a job as busy (once), so an interrupted one doesn't keep the orb "thinking"."""
+        with self._busy_lock:
+            if not job.counted:
+                return
+            job.counted = False
+        self._change_busy(-1)
+
+    def _say(self, text, job=None):
+        """Speaks, telling the listener so it holds Jarvis's own voice to a stricter bar (barge-in)."""
         set_muted = getattr(self.listener, "set_muted", None)
         with self.speech_lock:
+            if job is not None and job.cancel.is_set():
+                return  # the user moved on while this waited its turn
             self._change_busy(1)
             self.set_state("speaking")
             if set_muted:
                 set_muted(True)
+            self._speaking = True
             try:
                 self.speak(text)
             finally:
+                self._speaking = False
                 if set_muted:
                     time.sleep(0.3)
                     set_muted(False)
                 self._change_busy(-1)
 
+    def _filler(self, job):
+        """A spoken request that the AI is slow to answer gets a short "one sec", like a person would say,
+        instead of seconds of silence. Voice only: when typing, the window already shows it's working."""
+        deadline = time.time() + FILLER_DELAY
+        while time.time() < deadline:
+            if job.answered.is_set() or job.planned.is_set() or job.cancel.is_set():
+                return
+            time.sleep(0.05)
+        try:
+            from brain import persona
+
+            self._say(persona.filler(), job)
+        except Exception as exc:
+            print(f"[Speech] {exc}")
+
+    def _on_ack(self, text):
+        """The agent is about to work on something. If it takes more than a moment, say so, the way a person
+        says "on it" instead of going quiet; quick actions just give their result."""
+        job = self.current_job
+        if job is None or threading.current_thread() is not job.thread:
+            return
+        job.planned.set()
+
+        def later():
+            if job.answered.wait(ACK_DELAY) or job.cancel.is_set():
+                return
+            job.acknowledged = text
+            self.emit("reply", {"text": text, "interim": True})
+            try:
+                self._say(text, job)
+            except Exception as exc:
+                print(f"[Speech] {exc}")
+
+        threading.Thread(target=later, daemon=True).start()
+
     def _on_step(self, tool, args, status):
-        if threading.current_thread() is not self.command_thread:
+        job = self.current_job
+        if job is None or threading.current_thread() is not job.thread or job.cancel.is_set():
             return  # a background task; its progress shows in the tasks panel instead
         self.emit("step", {"label": step_label(tool, args), "status": status})
 
@@ -304,12 +430,17 @@ class JarvisApp:
 
     # ------------------------------------------------------------ threads
     def _voice_loop(self):
+        set_barge_in = getattr(self.listener, "set_barge_in", None)
+        speaker = self._speaker_module()
+        if set_barge_in and speaker is not None:
+            set_barge_in(self.on_barge_in, getattr(speaker, "playback_level", None),
+                         getattr(speaker, "current_text", None))
         while self.running:
             try:
                 text = self.listener.listen()
                 self.error_text = ""
                 if text:
-                    self.commands.put(("voice", text))
+                    self._take_input("voice", text)
             except Exception as exc:
                 self.error_text = str(exc)[:80]
                 time.sleep(1)
@@ -324,49 +455,69 @@ class JarvisApp:
             time.sleep(15)
 
     def _command_loop(self):
+        """Starts each command on its own thread, so a newer one never waits behind one the user cut off."""
         self.command_thread = threading.current_thread()
         while self.running:
             try:
                 source, text = self.commands.get(timeout=0.2)
             except queue.Empty:
                 continue
-
-            is_control = text in ("WAKE_SIGNAL_CONFIRMED", "SLEEP_SIGNAL_CONFIRMED")
-            if not is_control:
-                shown = self.security.hide(text) if self.security is not None else text
-                self.emit("user", {"text": shown, "via": source})
+            job = Job(source, text)
+            job.thread = threading.Thread(target=self._run_job, args=(job,), daemon=True)
+            with self._job_lock:
+                self.current_job = job
+                job.counted = True
             self._change_busy(1)
-            self.set_state("thinking")
-            if not is_control:
-                self.emit("thinking", True)
+            job.thread.start()
 
-            set_busy = getattr(self.listener, "set_busy", None)
-            if set_busy:
-                set_busy(True)
-            try:
-                response, should_close = self.handle_command(text, source=source)
-            except Exception as exc:
-                response, should_close = f"I am sorry, {self.user}. I encountered an error: {exc}", False
+    def _run_job(self, job):
+        source, text = job.source, job.text
+        is_control = text in ("WAKE_SIGNAL_CONFIRMED", "SLEEP_SIGNAL_CONFIRMED")
+        if not is_control:
+            shown = self.security.hide(text) if self.security is not None else text
+            self.emit("user", {"text": shown, "via": source})
+        self.set_state("thinking")
+        if not is_control:
+            self.emit("thinking", True)
 
+        try:
+            from brain import agent
+
+            agent.set_cancel_event(job.cancel)
+        except Exception:
+            pass
+        if source == "voice" and not is_control:
+            threading.Thread(target=self._filler, args=(job,), daemon=True).start()
+        try:
+            response, should_close = self.handle_command(text, source=source)
+        except Exception as exc:
+            response, should_close = f"Sorry, {self.user}, something went wrong there: {exc}", False
+        job.answered.set()
+
+        if job.cancel.is_set():
             if response:
-                print(f"[Jarvis] {response}")
-                self.emit("reply", {"text": response})
-                try:
-                    self._say(response)
-                except Exception as exc:
-                    print(f"[Speech] {exc}")
-            elif not is_control:
-                self.emit("thinking", False)
-            if not is_control:
-                self.commands_done += 1
+                print(f"[Jarvis] (interrupted, not said) {response}")
+            return  # interrupt() already released it
 
-            self._change_busy(-1)
-            if set_busy:
-                set_busy(False)
-            if should_close:
-                time.sleep(0.8)
-                self.close()
-                return
+        if response and same_words(response, job.acknowledged):
+            self.emit("thinking", False)  # already said it while working; don't repeat it
+        elif response:
+            print(f"[Jarvis] {response}")
+            self.emit("reply", {"text": response})
+            try:
+                self._say(response, job)
+            except Exception as exc:
+                print(f"[Speech] {exc}")
+        elif not is_control:
+            self.emit("thinking", False)
+        if not is_control:
+            self.commands_done += 1
+
+        with self._job_lock:
+            self._release(job)
+        if should_close and not job.cancel.is_set():
+            time.sleep(0.8)
+            self.close()
 
     def _watch(self):
         """Keeps the orb, status pills, tasks and memory panels up to date."""
@@ -451,6 +602,7 @@ class JarvisApp:
             from brain import agent
 
             agent.step_listener = None
+            agent.ack_listener = None
         except Exception:
             pass
         if getattr(self, "mail_watcher", None):

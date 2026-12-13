@@ -11,7 +11,10 @@ How it works:
 3. While asleep, sentences without "Jarvis" are ignored. "Jarvis" alone wakes it;
    "Jarvis, open YouTube" wakes it and runs the command. After that, follow-up
    commands work without "Jarvis" for JARVIS_AWAKE_SECONDS.
-4. The microphone is muted while Jarvis speaks, so it never hears itself.
+4. While Jarvis speaks, the microphone keeps listening for the user talking over it ("barge-in"),
+   with a much stricter bar so Jarvis's own voice from the speakers doesn't count (see ears/barge_in.py).
+   When you do talk over it, Jarvis lowers its voice at once and stops as soon as your words are written
+   out. JARVIS_BARGE_IN=off mutes the microphone while Jarvis speaks instead.
 
 Useful .env settings:
   JARVIS_WHISPER_MODEL   tiny.en | base.en (default) | small.en (more accurate, slower)
@@ -37,6 +40,9 @@ BLOCK_SAMPLES = int(SAMPLE_RATE * BLOCK_SECONDS)
 PRE_ROLL_BLOCKS = 4  # keep 0.4 s before speech starts so the first word isn't clipped
 END_SILENCE_BLOCKS = max(3, int(float(os.getenv("JARVIS_SILENCE_TIMEOUT", "1.0")) / BLOCK_SECONDS))
 MAX_UTTERANCE_BLOCKS = int(15 / BLOCK_SECONDS)
+# After this much quiet, Whisper starts writing the words out while Jarvis still waits to be sure you've
+# finished. If you really have, the text is ready the moment the pause ends: a reply ~0.3-1 s sooner.
+SPECULATE_BLOCKS = 3
 MIN_VOICED_BLOCKS = 3  # ignore clicks and coughs shorter than 0.3 s
 MIN_THRESHOLD = 150.0
 NOISE_FACTOR = 3.0
@@ -76,13 +82,18 @@ if _EXTRA_WORDS:
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 try:
+    from ears import barge_in
+except ImportError:  # running the listener on its own from inside ears/
+    import barge_in
+
+try:
     from automation import security as _security
 except ImportError:  # running the listener on its own
     class _security:  # noqa: N801
         hide = staticmethod(lambda text: text)
 
 audio_queue = queue.Queue()
-_muted = threading.Event()
+_muted = threading.Event()  # Jarvis is speaking
 _busy = threading.Event()
 _transcribing = threading.Event()
 IS_JARVIS_AWAKE = False
@@ -120,6 +131,38 @@ def wake_up():
     global IS_JARVIS_AWAKE, AWAKE_UNTIL
     IS_JARVIS_AWAKE = True
     AWAKE_UNTIL = time.time() + AWAKE_WINDOW
+
+
+_barge_handler = None
+_playback_level = None
+_spoken_text = None
+
+
+def set_barge_in(handler, playback_level=None, spoken_text=None):
+    """Lets the user talk over Jarvis.
+
+    handler(event) is called with "start" (someone seems to be talking over Jarvis: lower its voice),
+    "cancel" (it was noise or Jarvis's own echo: carry on) or "confirm" (real words: stop speaking; the
+    command comes back from listen() as usual). playback_level() and spoken_text() come from the speaker.
+    """
+    global _barge_handler, _playback_level, _spoken_text
+    _barge_handler, _playback_level, _spoken_text = handler, playback_level, spoken_text
+
+
+def _barge_event(event):
+    if _barge_handler is None:
+        return
+    try:
+        _barge_handler(event)
+    except Exception as exc:
+        print(f"[Audio] Barge-in handler failed: {exc}")
+
+
+def _spoken_now():
+    try:
+        return _spoken_text() if _spoken_text else ""
+    except Exception:
+        return ""
 
 
 def is_unfinished(command):
@@ -177,6 +220,7 @@ class UtteranceSegmenter:
     def __init__(self, noise_level=None):
         self.noise = noise_level
         self.pre_roll = collections.deque(maxlen=PRE_ROLL_BLOCKS)
+        self.last_voiced = 0
         self.reset()
 
     def reset(self):
@@ -184,6 +228,7 @@ class UtteranceSegmenter:
         self.blocks = []
         self.voiced = 0
         self.silence = 0
+        self.loud_run = 0
         self.pre_roll.clear()
 
     def threshold(self):
@@ -194,23 +239,28 @@ class UtteranceSegmenter:
                 pass
         return max(MIN_THRESHOLD, (self.noise or MIN_THRESHOLD) * NOISE_FACTOR)
 
-    def feed(self, block):
-        """Returns the utterance audio (bytes) when one just ended, else None."""
-        rms = block_rms(block)
+    def feed(self, block, floor=0.0, onset_blocks=1, learn_noise=True, rms=None):
+        """Returns the utterance audio (bytes) when one just ended, else None.
+
+        While Jarvis speaks, the listener passes a higher floor (the expected echo), asks for onset_blocks
+        loud blocks in a row before speech starts, and keeps the echo out of the background-noise level.
+        """
+        rms = block_rms(block) if rms is None else rms
         if self.noise is None:
-            self.noise = rms
-        threshold = self.threshold()
+            self.noise = rms if learn_noise else MIN_THRESHOLD
+        threshold = max(self.threshold(), floor)
         loud = rms > threshold
         if DEBUG_AUDIO:
             print(f"[Audio] level {rms:7.0f}  threshold {threshold:6.0f}  {'SPEECH' if loud else ''}")
 
         if not self.in_speech:
-            # Track the background level only while nobody is talking.
-            self.noise = 0.9 * self.noise + 0.1 * rms
-            if loud:
+            if learn_noise:  # track the background level only while nobody (not even Jarvis) is talking
+                self.noise = 0.9 * self.noise + 0.1 * rms
+            self.loud_run = self.loud_run + 1 if loud else 0
+            if loud and self.loud_run >= onset_blocks:
                 self.in_speech = True
                 self.blocks = [*self.pre_roll, block]
-                self.voiced, self.silence = 1, 0
+                self.voiced, self.silence = self.loud_run, 0
             else:
                 self.pre_roll.append(block)
             return None
@@ -223,6 +273,7 @@ class UtteranceSegmenter:
             self.silence += 1
         if self.silence >= END_SILENCE_BLOCKS or len(self.blocks) >= MAX_UTTERANCE_BLOCKS:
             audio, voiced = b"".join(self.blocks), self.voiced
+            self.last_voiced = voiced
             self.reset()
             if voiced >= MIN_VOICED_BLOCKS:
                 return audio
@@ -271,10 +322,15 @@ _last_level = 0.0
 
 def audio_callback(indata, frames, time_info, status):
     global _last_level
-    block = None if _muted.is_set() else bytes(indata)
-    audio_queue.put(block)
+    muted = _muted.is_set()
+    if muted and (_barge_handler is None or not barge_in.enabled()):  # no barge-in: don't hear Jarvis at all
+        audio_queue.put(None)
+        _last_level = 0.0
+        return
+    block = bytes(indata)
+    audio_queue.put((block, muted))
     try:
-        _last_level = block_rms(block) if block else 0.0
+        _last_level = 0.0 if muted else block_rms(block)
     except Exception:
         _last_level = 0.0
 
@@ -409,6 +465,57 @@ def _handle_transcript(text):
     return command
 
 
+class Speculation:
+    """Transcribes the words so far on a helper thread while the listener waits out the end-of-speech pause."""
+
+    _lock = threading.Lock()  # one Whisper call at a time
+
+    def __init__(self, audio, voiced):
+        self.audio, self.voiced = audio, voiced
+        self.text, self.error = None, None
+        self.done = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            with Speculation._lock:
+                self.text = engine.transcribe(self.audio)
+        except Exception as exc:
+            self.error = exc
+        finally:
+            self.done.set()
+
+    def matches(self, utterance, voiced):
+        """True when nothing but silence came after the speculated audio."""
+        return voiced == self.voiced and utterance.startswith(self.audio)
+
+    def result(self):
+        self.done.wait()
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
+def _transcribe(utterance, voiced, speculation):
+    if speculation is not None and speculation.matches(utterance, voiced):
+        return speculation.result()
+    with Speculation._lock:
+        return engine.transcribe(utterance)
+
+
+def _handle_transcript_preview(text, pending):
+    """Would this transcript do anything (without changing the awake state)? Used to decide a barge-in."""
+    cleaned = normalize_transcript(text)
+    if cleaned in HALLUCINATIONS:
+        return None
+    if pending:
+        return cleaned
+    woke, command = split_wake_phrase(cleaned, anywhere=not IS_JARVIS_AWAKE)
+    if not IS_JARVIS_AWAKE and not woke and not _contains(cleaned, TERMINATION_KEYWORDS):
+        return None  # asleep (e.g. reading a reminder) and not addressed to Jarvis
+    return cleaned
+
+
 CONTROL_SIGNALS = {"termination", "WAKE_SIGNAL_CONFIRMED", "SLEEP_SIGNAL_CONFIRMED"}
 
 
@@ -422,6 +529,10 @@ def listen():
 
     _drain_audio()
     segmenter = UtteranceSegmenter(_noise_level)
+    gate = barge_in.EchoGate(_playback_level)
+    speculation = None
+    barging = False  # the current utterance started while Jarvis was speaking
+    was_muted = False
     pending, pending_until = "", 0.0
     if not IS_JARVIS_AWAKE:
         print("[Audio] Listening for 'Jarvis'.")
@@ -448,24 +559,64 @@ def listen():
                     block = audio_queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
-                if block is None:  # Jarvis is speaking
+                if block is None:  # Jarvis is speaking and barge-in is off
                     segmenter.reset()
                     continue
+                block, muted = block
+                if muted != was_muted:
+                    was_muted = muted
+                    gate.reset()
+                    if muted and segmenter.in_speech and not barging:
+                        segmenter.reset()  # Jarvis started talking; don't glue its voice onto the user's words
 
-                utterance = segmenter.feed(block)
+                rms = block_rms(block)
+                if muted:
+                    floor = gate.floor(rms, segmenter.threshold(), learning=not segmenter.in_speech)
+                    utterance = segmenter.feed(block, floor=floor, onset_blocks=barge_in.ONSET_BLOCKS,
+                                               learn_noise=False, rms=rms)
+                    if segmenter.in_speech and not barging:
+                        barging = True
+                        print("[Audio] You're talking over me; lowering my voice.")
+                        _barge_event("start")
+                else:
+                    utterance = segmenter.feed(block, rms=rms)
                 if utterance is None:
+                    if segmenter.in_speech and segmenter.silence == SPECULATE_BLOCKS \
+                            and segmenter.voiced >= MIN_VOICED_BLOCKS:
+                        speculation = Speculation(b"".join(segmenter.blocks), segmenter.voiced)
+                    elif not segmenter.in_speech:
+                        speculation = None
+                    if barging and not segmenter.in_speech:  # too short to be words
+                        barging = False
+                        _barge_event("cancel")
                     continue
+                spoken = _spoken_now() if barging else ""
                 _transcribing.set()
                 try:
                     started = time.time()
-                    text = engine.transcribe(utterance)
+                    text = _transcribe(utterance, segmenter.last_voiced, speculation)
                     print(f"[Timing] heard {len(utterance) / 2 / SAMPLE_RATE:.1f}s of speech, "
                           f"transcribed in {time.time() - started:.1f}s")
                 except Exception as exc:
                     print(f"[Audio] Transcription failed: {exc}")
+                    if barging:
+                        barging = False
+                        _barge_event("cancel")
                     continue
                 finally:
                     _transcribing.clear()
+                    speculation = None
+                if barging:
+                    barging = False
+                    if spoken and barge_in.looks_like_echo(text, spoken):
+                        print("[Audio] That was my own voice; carrying on.")
+                        gate.false_alarm()
+                        _barge_event("cancel")
+                        continue
+                    if _handle_transcript_preview(text, pending) is None:
+                        _barge_event("cancel")
+                        continue
+                    _barge_event("confirm")
                 if pending:
                     _, rest = split_wake_phrase(text)
                     result = f"{pending} {rest}".strip() if rest and rest not in HALLUCINATIONS else None
