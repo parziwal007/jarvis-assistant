@@ -34,6 +34,14 @@ _notifier = None
 _start_apps_cache = None
 
 
+class ToolData(str):
+    """A tool result that is raw data (a list, a document, JSON) rather than a sentence to speak.
+
+    The agent never reads it out as is: it shows it to the planner, which answers in plain words.
+    Plugin and connected-service tools return this.
+    """
+
+
 class ToolError(Exception):
     """A tool failed in a way the user should hear about."""
 
@@ -2354,7 +2362,7 @@ ONLINE_ONLY_TOOLS = {
 
 def describe_tools(names=None):
     lines = []
-    for name, tool in TOOLS.items():
+    for name, tool in list(TOOLS.items()):  # plugins can add tools from another thread
         if names is not None and name not in names:
             continue
         if tool.params:
@@ -2369,7 +2377,52 @@ def describe_tools(names=None):
 
 
 def offline_tool_names():
-    return [name for name in TOOLS if name not in ONLINE_ONLY_TOOLS]
+    return [name for name in list(TOOLS) if name not in ONLINE_ONLY_TOOLS]
+
+
+def _plugins_call(function_name, *args):
+    from automation import plugins
+
+    return getattr(plugins, function_name)(*args)
+
+
+# Plugins and connected services (automation/plugins.py, automation/mcp_host.py)
+TOOLS.update({
+    "list_connections": Tool(lambda: _plugins_call("describe"),
+                             "Say which plugins and outside services (Notion, Gmail, GitHub...) are connected, which "
+                             "need attention, and which can be connected."),
+    "connect_service": Tool(lambda name: _plugins_call("connect", name),
+                            "Connect an outside service or turn on a plugin, e.g. 'connect Notion', 'connect my "
+                            "Google Calendar'. Opens the browser to sign in when needed.",
+                            {"name": _p("str", True, "service or plugin name")}),
+    "disconnect_service": Tool(lambda name, forget_login=False: _plugins_call("disconnect", name, forget_login),
+                               "Disconnect an outside service or turn off a plugin.",
+                               {"name": _p("str", True, "service or plugin name"),
+                                "forget_login": _p("bool", False, "true if the user also wants the sign-in removed")}),
+    "reload_plugins": Tool(lambda: _plugins_call("reload"),
+                           "Reload the Python plugins in the plugins folder after the user added or edited one."),
+})
+
+BUILT_IN_TOOLS = frozenset(TOOLS)  # plugins may not replace these
+
+
+def register_tool(name, tool, online_only=True):
+    """Adds a plugin or connected-service tool. Returns False if the name belongs to a built-in tool."""
+    if name in BUILT_IN_TOOLS:
+        return False
+    TOOLS[name] = tool
+    if online_only:
+        ONLINE_ONLY_TOOLS.add(name)
+    else:
+        ONLINE_ONLY_TOOLS.discard(name)
+    return True
+
+
+def unregister_tool(name):
+    if name in BUILT_IN_TOOLS:
+        return
+    TOOLS.pop(name, None)
+    ONLINE_ONLY_TOOLS.discard(name)
 
 
 def _coerce(value, kind):
@@ -2381,6 +2434,13 @@ def _coerce(value, kind):
         return float(value)
     if kind == "bool":
         return value if isinstance(value, bool) else str(value).strip().lower() in {"true", "yes", "1"}
+    if kind in ("list", "object") and isinstance(value, str):
+        value = value.strip()
+        if value[:1] in "[{":
+            return json.loads(value)
+        return [part.strip() for part in value.split(",") if part.strip()] if kind == "list" else value
+    if kind == "list" and not isinstance(value, list):
+        return [value]
     return value
 
 

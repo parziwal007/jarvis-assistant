@@ -1,0 +1,117 @@
+{
+  "_about": "Ready-made services. Say 'connect <title>' and Jarvis copies the entry into mcp_servers.json and signs in. Entries use the same fields as mcp_servers.json; see plugins/README.md. ${NAME} is read from .env. URLs come from each service's own MCP docs (December 2026); if one moves, fix it in mcp_servers.json.",
+
+  "gmail": {
+    "title": "Gmail", "aliases": ["google mail", "email", "mail"],
+    "url": "https://gmailmcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose",
+                 "https://www.googleapis.com/auth/gmail.modify"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+  "google_calendar": {
+    "title": "Google Calendar", "aliases": ["calendar", "gcal", "my calendar"],
+    "url": "https://calendarmcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                 "https://www.googleapis.com/auth/calendar.events.freebusy",
+                 "https://www.googleapis.com/auth/calendar.events"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+  "google_drive": {
+    "title": "Google Drive", "aliases": ["drive", "gdrive"],
+    "url": "https://drivemcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+  "google_docs": {
+    "title": "Google Docs", "aliases": ["docs"],
+    "url": "https://docsmcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file",
+                 "https://www.googleapis.com/auth/documents"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+  "google_sheets": {
+    "title": "Google Sheets", "aliases": ["sheets", "spreadsheets"],
+    "url": "https://sheetsmcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file",
+                 "https://www.googleapis.com/auth/spreadsheets"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+  "google_tasks": {
+    "title": "Google Tasks", "aliases": ["tasks", "to do", "todo list"],
+    "url": "https://tasksmcp.googleapis.com/mcp/v1",
+    "oauth": {
+      "client_id": "${GOOGLE_OAUTH_CLIENT_ID}", "client_secret": "${GOOGLE_OAUTH_CLIENT_SECRET}",
+      "scopes": ["https://www.googleapis.com/auth/tasks"],
+      "extra_params": {"access_type": "offline", "prompt": "consent"}
+    },
+    "setup": "Google needs a free OAuth client of your own; plugins/README.md has the five steps."
+  },
+
+  "notion": {"title": "Notion", "url": "https://mcp.notion.com/mcp"},
+  "linear": {"title": "Linear", "url": "https://mcp.linear.app/mcp"},
+  "atlassian": {"title": "Atlassian", "aliases": ["jira", "confluence"], "url": "https://mcp.atlassian.com/v1/mcp"},
+  "asana": {"title": "Asana", "url": "https://mcp.asana.com/sse", "transport": "sse"},
+  "canva": {"title": "Canva", "url": "https://mcp.canva.com/mcp"},
+  "todoist": {"title": "Todoist", "url": "https://ai.todoist.net/mcp"},
+  "sentry": {"title": "Sentry", "url": "https://mcp.sentry.dev/mcp"},
+  "vercel": {"title": "Vercel", "url": "https://mcp.vercel.com/"},
+  "supabase": {"title": "Supabase", "url": "https://mcp.supabase.com/mcp"},
+  "stripe": {"title": "Stripe", "url": "https://mcp.stripe.com/"},
+  "hugging_face": {"title": "Hugging Face", "aliases": ["huggingface", "hf"], "url": "https://huggingface.co/mcp", "confirm": "destructive"},
+
+  "github": {
+    "title": "GitHub", "aliases": ["git hub"],
+    "url": "https://api.githubcopilot.com/mcp/",
+    "headers": {"Authorization": "Bearer ${GITHUB_TOKEN}", "X-MCP-Toolsets": "repos,issues,pull_requests,notifications"},
+    "setup": "Create a fine-grained personal access token at github.com/settings/tokens and put it in .env as GITHUB_TOKEN."
+  },
+  "slack": {
+    "title": "Slack",
+    "url": "https://mcp.slack.com/mcp",
+    "oauth": {"client_id": "${SLACK_CLIENT_ID}", "client_secret": "${SLACK_CLIENT_SECRET}"},
+    "setup": "Slack only allows its own registered apps: create a Slack app, add http://localhost:33418/callback as a redirect URL, and put its client id and secret in .env as SLACK_CLIENT_ID and SLACK_CLIENT_SECRET."
+  },
+  "zapier": {
+    "title": "Zapier", "aliases": ["zaps"],
+    "url": "${ZAPIER_MCP_URL}",
+    "auth": "none",
+    "setup": "Zapier gives you a personal MCP link at mcp.zapier.com, which reaches 8,000 apps; put it in .env as ZAPIER_MCP_URL."
+  },
+
+  "files": {
+    "title": "Files", "aliases": ["filesystem", "file system", "my files"],
+    "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "${USERPROFILE}\\Documents", "${USERPROFILE}\\Desktop"],
+    "offline": true,
+    "setup": "This one runs on the laptop and needs Node.js (nodejs.org)."
+  },
+  "browser": {
+    "title": "Browser automation", "aliases": ["playwright", "web browser"],
+    "command": "npx", "args": ["-y", "@playwright/mcp@latest"],
+    "setup": "This one runs on the laptop and needs Node.js (nodejs.org)."
+  },
+  "fetch": {
+    "title": "Web page reader", "aliases": ["fetch", "web reader"],
+    "command": "uvx", "args": ["mcp-server-fetch"],
+    "setup": "This one runs on the laptop and needs uv (pip install uv)."
+  }
+}

@@ -11,3 +11,4 @@ icalendar
 recurring-ical-events
 opencv-python
 pywebview
+mcp>=2.3,<3

@@ -228,6 +228,35 @@ def main():
         return
 
 
+    _start_plugins()
+    try:
+        _run_window()
+    finally:
+        _stop_plugins()
+
+
+def _start_plugins():
+    """Python plugins and connected services load in the background so the window opens at once."""
+    import threading
+
+    def load():
+        try:
+            from automation import plugins
+
+            plugins.start()
+        except Exception as exc:
+            print(f"[Plugins] Not loaded: {exc}")
+
+    threading.Thread(target=load, name="jarvis-plugins", daemon=True).start()
+
+
+def _stop_plugins():
+    plugins = sys.modules.get("automation.plugins")
+    if plugins is not None:
+        plugins.shutdown()
+
+
+def _run_window():
     print("[Startup Matrix] Phase 3: Loading desktop interface and speech listener...")
     from ears import listener
     from ui import webview_ui
