@@ -117,3 +117,65 @@ class AcknowledgementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FillerTests(unittest.TestCase):
+    def make_app(self, handle):
+        voice = Voice()
+        app = webview_ui.JarvisApp(handle, listener=None, speak=voice)
+        threading.Thread(target=app._command_loop, daemon=True).start()
+        self.addCleanup(setattr, app, "running", False)
+        return app, voice
+
+    def slow(self, seconds):
+        def handle(text, source):
+            time.sleep(seconds)
+            return "It's sunny and 24 degrees.", False
+        return handle
+
+    def test_slow_spoken_answer_gets_a_one_sec_first(self):
+        with patch.object(webview_ui, "FILLER_DELAY", 0.1):
+            app, voice = self.make_app(self.slow(0.4))
+            app._take_input("voice", "what's the weather")
+            self.assertTrue(wait_until(lambda: len(voice.said) == 2))
+        self.assertIn(voice.said[0], persona.FILLERS)
+        self.assertEqual(voice.said[1], "It's sunny and 24 degrees.")
+
+    def test_typed_or_quick_answers_get_no_filler(self):
+        with patch.object(webview_ui, "FILLER_DELAY", 0.1):
+            app, voice = self.make_app(self.slow(0.4))
+            app.submit("what's the weather")
+            self.assertTrue(wait_until(lambda: len(voice.said) == 1))
+        self.assertEqual(voice.said, ["It's sunny and 24 degrees."])
+        with patch.object(webview_ui, "FILLER_DELAY", 0.5):
+            app2, voice2 = self.make_app(self.slow(0.05))
+            app2._take_input("voice", "what's the weather")
+            self.assertTrue(wait_until(lambda: len(voice2.said) == 1))
+            time.sleep(0.6)
+        self.assertEqual(voice2.said, ["It's sunny and 24 degrees."])
+
+    def test_fillers_vary_and_are_cacheable(self):
+        picks = [persona.filler() for _ in range(20)]
+        self.assertTrue(all(a != b for a, b in zip(picks, picks[1:])))
+        self.assertTrue(all(len(f) <= speaker.CACHE_MAX_CHARS for f in persona.FILLERS))
+
+
+class SpeculativeTranscriptionTests(unittest.TestCase):
+    def test_words_are_written_out_during_the_pause(self):
+        from tests.test_barge_in import load_listener
+
+        listener = load_listener()
+        calls = []
+
+        def transcribe(audio):
+            calls.append(len(audio))
+            return "open spotify"
+
+        with patch.object(listener.engine, "transcribe", side_effect=transcribe):
+            spec = listener.Speculation(b"abcd", voiced=5)
+            # only silence came after it: the early result is used, no second Whisper run
+            self.assertEqual(listener._transcribe(b"abcd\0\0", 5, spec), "open spotify")
+            self.assertEqual(calls, [4])
+            # the user kept talking: transcribe the whole thing again
+            self.assertEqual(listener._transcribe(b"abcdefgh", 9, spec), "open spotify")
+            self.assertEqual(calls, [4, 8])

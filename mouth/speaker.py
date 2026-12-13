@@ -227,13 +227,17 @@ def _remove(path):
         pass
 
 
-def split_sentences(text, min_chars=40):
-    """Splits text into speakable chunks; very short sentences are joined to the next one."""
+def split_sentences(text, min_chars=40, first_min_chars=12):
+    """Splits text into speakable chunks; very short sentences are joined to the next one.
+
+    The first chunk may be shorter (one sentence), because Jarvis can't start talking until it is
+    synthesized: a short first piece means the voice starts sooner while the rest is prepared.
+    """
     pieces = [piece.strip() for piece in re.split(r"(?<=[.!?])\s+", text) if piece.strip()]
     chunks, current = [], ""
     for piece in pieces:
         current = f"{current} {piece}".strip()
-        if len(current) >= min_chars:
+        if len(current) >= (min_chars if chunks else first_min_chars):
             chunks.append(current)
             current = ""
     if current:

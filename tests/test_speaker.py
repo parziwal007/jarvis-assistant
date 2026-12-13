@@ -58,9 +58,10 @@ class SpeakerTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_splits_into_natural_chunks(self):
+        # The first piece is short so the voice starts sooner; later pieces are joined to ~40 characters.
         self.assertEqual(
             speaker.split_sentences("Hi. You have two emails. One is from Rahul about a call at six. Want me to reply?"),
-            ["Hi. You have two emails. One is from Rahul about a call at six.", "Want me to reply?"],
+            ["Hi. You have two emails.", "One is from Rahul about a call at six. Want me to reply?"],
         )
 
     def test_plays_in_order_and_prepares_next_sentence_during_playback(self):

@@ -40,6 +40,9 @@ BLOCK_SAMPLES = int(SAMPLE_RATE * BLOCK_SECONDS)
 PRE_ROLL_BLOCKS = 4  # keep 0.4 s before speech starts so the first word isn't clipped
 END_SILENCE_BLOCKS = max(3, int(float(os.getenv("JARVIS_SILENCE_TIMEOUT", "1.0")) / BLOCK_SECONDS))
 MAX_UTTERANCE_BLOCKS = int(15 / BLOCK_SECONDS)
+# After this much quiet, Whisper starts writing the words out while Jarvis still waits to be sure you've
+# finished. If you really have, the text is ready the moment the pause ends: a reply ~0.3-1 s sooner.
+SPECULATE_BLOCKS = 3
 MIN_VOICED_BLOCKS = 3  # ignore clicks and coughs shorter than 0.3 s
 MIN_THRESHOLD = 150.0
 NOISE_FACTOR = 3.0
@@ -217,6 +220,7 @@ class UtteranceSegmenter:
     def __init__(self, noise_level=None):
         self.noise = noise_level
         self.pre_roll = collections.deque(maxlen=PRE_ROLL_BLOCKS)
+        self.last_voiced = 0
         self.reset()
 
     def reset(self):
@@ -269,6 +273,7 @@ class UtteranceSegmenter:
             self.silence += 1
         if self.silence >= END_SILENCE_BLOCKS or len(self.blocks) >= MAX_UTTERANCE_BLOCKS:
             audio, voiced = b"".join(self.blocks), self.voiced
+            self.last_voiced = voiced
             self.reset()
             if voiced >= MIN_VOICED_BLOCKS:
                 return audio
@@ -460,6 +465,44 @@ def _handle_transcript(text):
     return command
 
 
+class Speculation:
+    """Transcribes the words so far on a helper thread while the listener waits out the end-of-speech pause."""
+
+    _lock = threading.Lock()  # one Whisper call at a time
+
+    def __init__(self, audio, voiced):
+        self.audio, self.voiced = audio, voiced
+        self.text, self.error = None, None
+        self.done = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        try:
+            with Speculation._lock:
+                self.text = engine.transcribe(self.audio)
+        except Exception as exc:
+            self.error = exc
+        finally:
+            self.done.set()
+
+    def matches(self, utterance, voiced):
+        """True when nothing but silence came after the speculated audio."""
+        return voiced == self.voiced and utterance.startswith(self.audio)
+
+    def result(self):
+        self.done.wait()
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
+def _transcribe(utterance, voiced, speculation):
+    if speculation is not None and speculation.matches(utterance, voiced):
+        return speculation.result()
+    with Speculation._lock:
+        return engine.transcribe(utterance)
+
+
 def _handle_transcript_preview(text, pending):
     """Would this transcript do anything (without changing the awake state)? Used to decide a barge-in."""
     cleaned = normalize_transcript(text)
@@ -487,6 +530,7 @@ def listen():
     _drain_audio()
     segmenter = UtteranceSegmenter(_noise_level)
     gate = barge_in.EchoGate(_playback_level)
+    speculation = None
     barging = False  # the current utterance started while Jarvis was speaking
     was_muted = False
     pending, pending_until = "", 0.0
@@ -537,6 +581,11 @@ def listen():
                 else:
                     utterance = segmenter.feed(block, rms=rms)
                 if utterance is None:
+                    if segmenter.in_speech and segmenter.silence == SPECULATE_BLOCKS \
+                            and segmenter.voiced >= MIN_VOICED_BLOCKS:
+                        speculation = Speculation(b"".join(segmenter.blocks), segmenter.voiced)
+                    elif not segmenter.in_speech:
+                        speculation = None
                     if barging and not segmenter.in_speech:  # too short to be words
                         barging = False
                         _barge_event("cancel")
@@ -545,7 +594,7 @@ def listen():
                 _transcribing.set()
                 try:
                     started = time.time()
-                    text = engine.transcribe(utterance)
+                    text = _transcribe(utterance, segmenter.last_voiced, speculation)
                     print(f"[Timing] heard {len(utterance) / 2 / SAMPLE_RATE:.1f}s of speech, "
                           f"transcribed in {time.time() - started:.1f}s")
                 except Exception as exc:
@@ -556,6 +605,7 @@ def listen():
                     continue
                 finally:
                     _transcribing.clear()
+                    speculation = None
                 if barging:
                     barging = False
                     if spoken and barge_in.looks_like_echo(text, spoken):

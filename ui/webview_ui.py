@@ -30,6 +30,7 @@ STEP_NAMES = {
     "system_status": "Checking the laptop", "top_processes": "Checking what's running", "search_in_files": "Searching files",
 }
 ACK_DELAY = 1.2  # seconds of silent work before Jarvis says what it's doing
+FILLER_DELAY = 2.5  # seconds with no answer to a spoken request before a short "one sec"
 STOP_WORDS = {"stop", "stop it", "stop talking", "stop reading", "stop speaking", "be quiet", "quiet", "shut up",
               "enough", "that's enough", "thats enough", "ok stop", "okay stop", "jarvis stop", "stop jarvis"}
 PRIVATE_ARGS = {"text", "body", "message", "content", "password", "reply"}  # never shown on a step
@@ -92,6 +93,7 @@ class Job:
         self.counted = False  # counted in JarvisApp.busy until it finishes or is interrupted
         self.answered = threading.Event()  # the final answer is ready
         self.acknowledged = ""  # what Jarvis already said while working ("Opening your mail.")
+        self.planned = threading.Event()  # the AI has decided what to do (an acknowledgement may follow)
 
 
 class JarvisApp:
@@ -225,7 +227,7 @@ class JarvisApp:
 
             if hasattr(speaker_module, "warm_cache"):
                 speaker_module.warm_cache([
-                    *persona.wake_replies(tools.user_name()), "Toggled play and pause.", "Toggled mute.", "Sent.",
+                    *persona.wake_replies(tools.user_name()), *persona.FILLERS, "Toggled play and pause.", "Toggled mute.", "Sent.",
                     "Okay, I won't send it.", "Okay.", "Closed the tab.", "Skipping to the next track.", "Email sent.",
                 ])
         except Exception:
@@ -372,12 +374,28 @@ class JarvisApp:
                     set_muted(False)
                 self._change_busy(-1)
 
+    def _filler(self, job):
+        """A spoken request that the AI is slow to answer gets a short "one sec", like a person would say,
+        instead of seconds of silence. Voice only: when typing, the window already shows it's working."""
+        deadline = time.time() + FILLER_DELAY
+        while time.time() < deadline:
+            if job.answered.is_set() or job.planned.is_set() or job.cancel.is_set():
+                return
+            time.sleep(0.05)
+        try:
+            from brain import persona
+
+            self._say(persona.filler(), job)
+        except Exception as exc:
+            print(f"[Speech] {exc}")
+
     def _on_ack(self, text):
         """The agent is about to work on something. If it takes more than a moment, say so, the way a person
         says "on it" instead of going quiet; quick actions just give their result."""
         job = self.current_job
         if job is None or threading.current_thread() is not job.thread:
             return
+        job.planned.set()
 
         def later():
             if job.answered.wait(ACK_DELAY) or job.cancel.is_set():
@@ -468,6 +486,8 @@ class JarvisApp:
             agent.set_cancel_event(job.cancel)
         except Exception:
             pass
+        if source == "voice" and not is_control:
+            threading.Thread(target=self._filler, args=(job,), daemon=True).start()
         try:
             response, should_close = self.handle_command(text, source=source)
         except Exception as exc:

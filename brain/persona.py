@@ -46,3 +46,16 @@ def wake_reply(name):
     choices = [reply for reply in wake_replies(name) if reply != _last_wake]
     _last_wake = random.choice(choices)
     return _last_wake
+
+
+# Said when a spoken request takes the AI a few seconds (kept short and cached, so they play at once).
+FILLERS = ["One sec.", "Let me check.", "Give me a moment.", "Hmm, one moment.", "Let me see."]
+_last_filler = None
+
+
+def filler():
+    import random
+
+    global _last_filler
+    _last_filler = random.choice([f for f in FILLERS if f != _last_filler])
+    return _last_filler
