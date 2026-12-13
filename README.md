@@ -29,6 +29,11 @@ volume, camera and more.
   anything that changes the laptop needs a typed CONFIRM), shows what's slowing the laptop, toggles Wi-Fi,
   Bluetooth and dark mode, renames/zips/unzips files, finds recent files or files by their text, uses the
   clipboard, and runs routines like "summarize my mail every weekday at 9".
+- **Plugins and connected services.** Jarvis is an MCP client, so it connects to the same services as
+  Claude's connectors: say "connect Notion" (or Gmail, Google Calendar, GitHub, Slack, Linear, Zapier...)
+  and sign in once in the browser. Their tools join the agent's tool list; anything that changes something
+  waits for a typed CONFIRM. Your own tools are a short Python file in `plugins/`. See
+  [plugins/README.md](plugins/README.md).
 - **A mini Claude.** One personality across online, offline and chat: direct, warm, honest about what
   failed, asks only when it matters, and always checks before risky steps.
 - **Remembers you, online and offline.** "Remember that my sister is Priya" (or facts it picks up on its own)
@@ -60,6 +65,8 @@ volume, camera and more.
 | Messaging | "message Rahul on WhatsApp that I'm on my way" → "send it" |
 | Calendar | "schedule a meeting at 3", "what's on my schedule today?" (Google Calendar via iCal) |
 | Media | "play the Iron Man theme on YouTube", "most viewed GTA 6 trailer", "pause", "next track" |
+| Connected services | "connect Notion", "what can you connect to?", "add a Notion page called Ideas", "what's on my Google Calendar tomorrow?" |
+| Plugins | "what's the weather in Pune?" (example plugin), "reload plugins" |
 | System | "volume up by 20%", "brightness 60", "take a screenshot", "record my screen", "record a video from my camera", "lock the laptop" |
 
 ## How it works

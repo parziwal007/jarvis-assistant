@@ -81,6 +81,12 @@ def unload_local_model():
 def shut_down_fully(code=0):
     """Ends the whole process, so no leftover thread or timer keeps Jarvis running after the window closes."""
     unload_local_model()
+    plugins = sys.modules.get("automation.plugins")
+    if plugins is not None:
+        try:
+            plugins.shutdown()  # closes connected services and stops their local programs
+        except Exception:
+            pass
     print("[Shutdown] Jarvis has fully exited.")
     for stream in (sys.stdout, sys.stderr):
         try:

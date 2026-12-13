@@ -267,12 +267,25 @@ def _wants_more(data):
     return done is False
 
 
+DATA_RESULT_CHARS = 6000  # plugin data (emails, documents) needs more room than a spoken sentence
+SPOKEN_DATA_CHARS = 300
+
+
+def _spoken_outcome(outcome):
+    """What to say for a result when the model doesn't get to summarize it."""
+    text = str(outcome)
+    if isinstance(outcome, tools.ToolData) and len(text) > SPOKEN_DATA_CHARS:
+        return text[:SPOKEN_DATA_CHARS].rsplit(" ", 1)[0] + "..."
+    return text
+
+
 def _observation(results):
     lines = []
     for tool, outcome in results:
         text = str(outcome or "(no output)")
-        if len(text) > RESULT_CHARS:
-            text = text[:RESULT_CHARS] + " ...(cut)"
+        limit = DATA_RESULT_CHARS if isinstance(outcome, tools.ToolData) else RESULT_CHARS
+        if len(text) > limit:
+            text = text[:limit] + " ...(cut)"
         lines.append(f"- {tool}: {text}")
     return "[Tool results]\n" + "\n".join(lines) + "\nPlan the next step, or finish with a short summary."
 
@@ -468,14 +481,17 @@ def _execute(plan, content, messages, user_text, spoken, cancel=None):
         results, error, confirmation = _run_actions(
             plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used, cancel)
         steps_used += len(results) + (1 if error or confirmation else 0)
-        outcomes = [str(outcome) for _, outcome in results if outcome]
+        outcomes = [_spoken_outcome(outcome) for _, outcome in results if outcome]
+        has_data = any(isinstance(outcome, tools.ToolData) for _, outcome in results)
 
         if confirmation is not None:
             prompt = " ".join([*said, *outcomes, confirmation.prompt]).strip()
             llm.remember_exchange(user_text, prompt)
             return app.ConfirmationRequest(confirmation.action, confirmation.payload, prompt)
 
-        keep_going = plan["continue"] and round_number < MAX_ROUNDS and steps_used < MAX_TOTAL_STEPS
+        # Raw data from a plugin (emails, pages, JSON) is never read out: the model looks at it and answers.
+        keep_going = (plan["continue"] or (has_data and not error)) and round_number < MAX_ROUNDS \
+            and steps_used < MAX_TOTAL_STEPS
         if not keep_going:
             said.extend(outcomes)
             if error:

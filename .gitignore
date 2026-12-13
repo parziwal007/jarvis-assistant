@@ -32,3 +32,8 @@ jarvis_routines.json
 jarvis_history.json
 jarvis_mainframe.log
 jarvis_mainframe.log.old
+
+# Plugins and connected services (your services, sign-ins and on/off choices)
+mcp_servers.json
+jarvis_mcp_tokens.json
+jarvis_plugins.json
