@@ -34,11 +34,22 @@ volume, camera and more.
   and sign in once in the browser. Their tools join the agent's tool list; anything that changes something
   waits for a typed CONFIRM. Your own tools are a short Python file in `plugins/`. See
   [plugins/README.md](plugins/README.md).
-- **A mini Claude.** One personality across online, offline and chat: direct, warm, honest about what
-  failed, asks only when it matters, and always checks before risky steps.
+- **A mini Claude with a J.A.R.V.I.S. manner.** One personality across online, offline and chat: calm, dry
+  wit, direct, honest about what failed, asks only when it matters, and always checks before risky steps.
+  It reads your mood (rushed, frustrated, tired) and mirrors your language, Hinglish included.
+- **Picks the right brain.** Quick commands and chat go to the fast model; anything that needs thinking
+  (multi-step jobs, code, explaining, deciding, reading mail) goes to a stronger one
+  (`JARVIS_GEMINI_SMART_MODEL`, default `gemini-flash-latest`; `JARVIS_OPENROUTER_SMART_MODEL`,
+  `JARVIS_XAI_SMART_MODEL`), falling back to the fast model if it fails. `JARVIS_ROUTING=fast|smart|auto`.
+- **Learns you.** `jarvis_profile.json` counts your habits (active hours, favourite tools, cutting it off,
+  corrections, Hinglish) and every 20 requests Jarvis looks back over recent chats and writes short style
+  notes. Say "be shorter", "call me sir", "no jokes", "always ask before sending", "what have you learned
+  about me" or "stop assuming that". `JARVIS_LEARNING=off` stops habit tracking; `JARVIS_ADDRESS=sir|name|none`
+  sets the default form of address.
 - **Remembers you, online and offline.** "Remember that my sister is Priya" (or facts it picks up on its own)
   go into `jarvis_memory.json`, which every prompt sees (cloud, local Gemma and plain chat) and the offline
-  rules read and write. Recent conversation is kept in `jarvis_history.json`, so it survives restarts. "What do you know about me?", "forget Priya".
+  rules read and write; each prompt gets the facts that matter to what you just said. A daily diary
+  (`jarvis_diary.json`, 30 days) answers "what did we do yesterday?" or "where were we?". Recent conversation is kept in `jarvis_history.json`, so it survives restarts. "What do you know about me?", "forget Priya".
 - **Works online and offline.** Gemini API when online, with a backup Gemini model when it's busy. Offline,
   speech recognition (Whisper) stays local and requests go through three layers: instant built-in rules
   for common commands ("turn off Wi-Fi and set brightness to 30", "what's slowing my laptop"), then
@@ -150,6 +161,9 @@ Run the tests with `python -m unittest discover tests`.
   the password is stored.
 - Speech recognition runs locally. Commands, mail summaries and code you ask about are sent to the Gemini
   API. Offline commands and the local Gemma model run entirely on your laptop.
+- Your profile, memory and diary (`jarvis_profile.json`, `jarvis_memory.json`, `jarvis_diary.json`) stay on
+  your laptop and are git-ignored. The look-back that writes style notes sends recent chats to the same AI
+  provider as your commands; it never saves passwords, codes or keys.
 - Jarvis never reads `.env` files, keys or files named like passwords, secrets or tokens.
 
 ## Limitations

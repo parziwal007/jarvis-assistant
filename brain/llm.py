@@ -35,7 +35,7 @@ OPENAI_COMPATIBLE_PROVIDERS = {
 }
 SUPPORTED_CLOUD_PROVIDERS = ("openrouter", "xai", "gemini")
 CONVERSATION_HISTORY = []
-MAX_HISTORY_MESSAGES = 8
+MAX_HISTORY_MESSAGES = 12  # six exchanges: enough to follow a conversation naturally
 CACHE_TTL_SECONDS = 600
 CACHE_MAX_ENTRIES = 128
 
@@ -114,6 +114,26 @@ def get_cloud_provider_candidates():
         elif configured_choice == provider:
             logger.warning("%s is selected, but %s is not configured.", provider, key_name)
     return ready
+
+
+# The "smart" model for requests that need real thinking (brain/router.py decides). Empty = use the normal one.
+DEFAULT_GEMINI_SMART_MODEL = "gemini-flash-latest"
+SMART_MODEL_ENV = {
+    "gemini": "JARVIS_GEMINI_SMART_MODEL",
+    "openrouter": "JARVIS_OPENROUTER_SMART_MODEL",
+    "xai": "JARVIS_XAI_SMART_MODEL",
+}
+
+
+SMART_MAX_TOKENS = _int_env("JARVIS_SMART_MAX_TOKENS", 4096)
+SMART_TIMEOUT = 40
+
+
+def get_smart_model(provider):
+    """The provider's stronger model, or None when it has none set (or it's the same as the normal one)."""
+    default = DEFAULT_GEMINI_SMART_MODEL if provider == "gemini" else ""
+    smart = os.getenv(SMART_MODEL_ENV.get(provider, ""), default).strip()
+    return smart if smart and smart != get_cloud_model(provider) else None
 
 
 def get_cloud_model(provider):
@@ -215,11 +235,11 @@ def _cache_response(key, response):
         logger.warning("Could not write the Jarvis response cache: %s", exc)
 
 
-def _chat_prompt():
+def _chat_prompt(user_query=None):
     try:
         from brain import persona
 
-        return persona.chat_prompt()
+        return persona.chat_prompt(user_query)
     except Exception:  # never let a memory/persona problem stop a reply
         return SYSTEM_PROMPT
 
@@ -262,7 +282,7 @@ def _record_response(user_query, content):
 GEMINI_EMPTY_PREFIX = "Gemini returned an empty response"
 
 
-def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=False, model=None):
+def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=False, model=None, timeout=20):
     api_key = os.getenv("JARVIS_GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("JARVIS_GEMINI_API_KEY is not configured.")
@@ -310,7 +330,7 @@ def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=Fal
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             response_data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         error_body = exc.read().decode("utf-8", errors="replace").strip()
@@ -334,9 +354,10 @@ def _request_gemini(messages, system_prompt=None, max_tokens=None, json_mode=Fal
     return model_name, content
 
 
-def _request_openai_compatible(provider, messages, system_prompt=None, max_tokens=None, json_mode=False):
+def _request_openai_compatible(provider, messages, system_prompt=None, max_tokens=None, json_mode=False,
+                               model=None, timeout=20):
     config = OPENAI_COMPATIBLE_PROVIDERS[provider]
-    model_name = get_cloud_model(provider)
+    model_name = model or get_cloud_model(provider)
     payload = {
         "model": model_name,
         "messages": [
@@ -356,7 +377,7 @@ def _request_openai_compatible(provider, messages, system_prompt=None, max_token
     )
 
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             response_data = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         error_body = exc.read().decode("utf-8", errors="replace").strip()
@@ -398,9 +419,9 @@ def brain(user_query):
             content = _get_cached_response(key)
             if content is None:
                 if provider == "gemini":
-                    model_name, content = _request_gemini(messages, _chat_prompt())
+                    model_name, content = _request_gemini(messages, _chat_prompt(user_query))
                 else:
-                    model_name, content = _request_openai_compatible(provider, messages, _chat_prompt())
+                    model_name, content = _request_openai_compatible(provider, messages, _chat_prompt(user_query))
                 key = _cache_key(provider, model_name, messages)
                 _cache_response(key, content)
             print(f"[LLM] Online mode: answered by {provider} ({model_name})")
@@ -411,7 +432,7 @@ def brain(user_query):
 
     if local_model.available():
         try:
-            content = local_model.chat(messages, _chat_prompt(), CHAT_MAX_TOKENS)
+            content = local_model.chat(messages, _chat_prompt(user_query), CHAT_MAX_TOKENS)
             _record_response(user_query, content)
             return content
         except local_model.LocalModelError as exc:
@@ -500,16 +521,35 @@ def _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others):
         return _request_gemini(messages, system_prompt, max_tokens, json_mode)
 
 
-def complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None):
-    """local_prompt: a shorter system prompt to use if the request falls back to the local model."""
+def complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None, tier="fast"):
+    """local_prompt: a shorter system prompt to use if the request falls back to the local model.
+    tier: "smart" asks the provider's stronger model first (falling back to the normal one), "fast" doesn't."""
     started = time.time()
     try:
-        return _complete(messages, system_prompt, max_tokens, json_mode, local_prompt)
+        return _complete(messages, system_prompt, max_tokens, json_mode, local_prompt, tier)
     finally:
         print(f"[Timing] language model {time.time() - started:.1f}s")
 
 
-def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None):
+def _ask_smart(provider, messages, system_prompt, max_tokens, json_mode):
+    """One try at the provider's stronger model. Returns (model, content) or None to use the normal model."""
+    smart = get_smart_model(provider)
+    if not smart:
+        return None
+    budget = max(max_tokens or CHAT_MAX_TOKENS, SMART_MAX_TOKENS)  # stronger models spend tokens thinking
+    try:
+        if provider == "gemini":
+            return _request_gemini(messages, system_prompt, budget, json_mode, model=smart, timeout=SMART_TIMEOUT)
+        return _request_openai_compatible(provider, messages, system_prompt, budget, json_mode, model=smart,
+                                          timeout=SMART_TIMEOUT)
+    except Exception as exc:
+        if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)) and not isinstance(exc, urllib.error.HTTPError):
+            raise
+        print(f"[LLM] Smart model {smart} didn't answer ({str(exc)[:80]}); using the fast one.")
+        return None
+
+
+def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None, tier="fast"):
     """Sends messages to the first working cloud provider, then the local model (Gemma 4 via Ollama).
 
     Returns (content, ok). When ok is False, content is a user-facing error message.
@@ -523,6 +563,11 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_p
         tried = True
         others = index < len(candidates) - 1
         try:
+            answered = _ask_smart(provider, messages, system_prompt, max_tokens, json_mode) if tier == "smart" else None
+            if answered is not None:
+                model_name, content = answered
+                print(f"[LLM] Online mode (smart): answered by {provider} ({model_name})")
+                return content, True
             if provider == "gemini":
                 model_name, content = _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others)
             else:

@@ -12,7 +12,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory, offline, persona, tasks
+from brain import llm, memory, offline, persona, profile, router, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -41,14 +41,14 @@ LOCAL_RULES = (
 )
 
 
-def _local_planner_prompt(spoken=False):
+def _local_planner_prompt(spoken=False, user_text=None):
     """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
     name = tools.user_name()
     example = json.dumps({"actions": [{"tool": "set_volume", "args": {"level": 30}}],
                           "reply": "Setting the volume to 30.", "done": True})
-    remembered = memory.prompt_section()
+    remembered = memory.prompt_section(user_text)
     return (
-        f"{persona.personality()}\n"
+        f"{persona.personality(user_text)}\n"
         "The internet is down right now, so you are running on a local model. "
         f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
         f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
@@ -61,7 +61,7 @@ def _local_planner_prompt(spoken=False):
     )
 
 
-def _planner_prompt(spoken=False):
+def _planner_prompt(spoken=False, user_text=None):
     name = tools.user_name()
     example = json.dumps({
         "actions": [
@@ -71,10 +71,10 @@ def _planner_prompt(spoken=False):
         "done": True,
     })
     now = datetime.datetime.now()
-    remembered = memory.prompt_section()
+    remembered = memory.prompt_section(user_text)
     remembered = f"{remembered}\n\n" if remembered else ""
     return (
-        f"{persona.personality()}\n"
+        f"{persona.personality(user_text)}\n"
         f"Current local date and time: {now:%A %d %B %Y, %I:%M %p}. "
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"
@@ -181,7 +181,14 @@ def _planner_prompt(spoken=False):
         "(their people, projects, routines, likes; not one-off requests), also call remember with one "
         "self-contained sentence. \"Forget X\" means forget; \"what do you know about me\" means recall. "
         "Never store passwords, codes or other secrets.\n"
-        f"- Address the user as {name} occasionally, not in every reply."
+        "- How Jarvis talks: \"be shorter\", \"more detail\", \"call me sir\", \"no jokes\", \"talk in Hinglish\" "
+        "mean set_preference. A standing instruction about how to behave (\"always ask before sending\", \"when I "
+        "say code I mean VS Code\") means learn_style. \"What have you learned about me\" means show_profile; "
+        "\"stop assuming X\" means forget_style.\n"
+        "- \"What did we do yesterday\", \"where were we\", \"what was I working on Monday\" mean recall_day "
+        "(unless your diary below already answers it).\n"
+        "- Conversation: when they just want to chat, chat back like a person who knows them: react to what "
+        "they said, add something of your own, and ask a natural follow-up only when it fits."
         + ("\n- Your \"reply\" will be spoken aloud, so say it the way a person talks: contractions, no "
            "headings or bullet points, no reading out paths, links or code, and usually under 30 words. Offer "
            "more detail only if they ask; they can cut you off any time." if spoken else "")
@@ -290,10 +297,10 @@ def _observation(results):
     return "[Tool results]\n" + "\n".join(lines) + "\nPlan the next step, or finish with a short summary."
 
 
-def _plan(messages, spoken):
+def _plan(messages, spoken, tier=router.FAST, user_text=None):
     """Returns (plan, raw_content, ok)."""
-    content, ok = llm.complete(list(messages), _planner_prompt(spoken), max_tokens=llm.CHAT_MAX_TOKENS,
-                               json_mode=True, local_prompt=_local_planner_prompt(spoken))
+    content, ok = llm.complete(list(messages), _planner_prompt(spoken, user_text), max_tokens=llm.CHAT_MAX_TOKENS,
+                               json_mode=True, local_prompt=_local_planner_prompt(spoken, user_text), tier=tier)
     if not ok:
         return None, content, False
     plan = parse_plan(content)
@@ -368,6 +375,9 @@ def _run_actions(actions, user_text, steps_left, cancel=None):
         _fill_missing_query(action, user_text)
         print(f"[Agent] {action['tool']} {action['args']}")
         _report_step(action["tool"], action["args"], "run")
+        used = getattr(_local, "tools_used", None)
+        if used is not None:
+            used.append(action["tool"])
         try:
             outcome = tools.execute(action["tool"], action["args"])
         except tools.ToolError as exc:
@@ -387,11 +397,25 @@ def handle(user_text, source="typed", allow_background=True):
     and plans again (up to MAX_ROUNDS), then finishes with a short summary.
     """
     cancel = _cancel_event()
+    _local.tools_used = []
     try:
-        return _handle(user_text, source, allow_background, cancel)
+        result = _handle(user_text, source, allow_background, cancel)
     except Cancelled:
         print("[Agent] Interrupted; dropping this request.")
         return ""
+    _learn_from(user_text, source, result)
+    return result
+
+
+def _learn_from(user_text, source, result):
+    """Lets the profile and the diary see the finished request. Never raises into the reply."""
+    reply = result if isinstance(result, str) else getattr(result, "prompt", "")
+    try:
+        profile.observe(user_text, source, list(getattr(_local, "tools_used", [])), reply)
+        if source != "routine":
+            memory.log_day(user_text, reply)
+    except Exception as exc:
+        logger.warning("Couldn't update the profile: %s", exc)
 
 
 def _handle(user_text, source, allow_background, cancel):
@@ -406,7 +430,8 @@ def _handle(user_text, source, allow_background, cancel):
             if isinstance(quick, str):
                 llm.remember_exchange(user_text, quick)
             return quick
-    plan, content, ok = _plan(messages, spoken)
+    tier = router.choose(user_text)
+    plan, content, ok = _plan(messages, spoken, tier, user_text)
     if cancel is not None and cancel.is_set():
         raise Cancelled()  # the user moved on while the model was thinking
     if not ok:
@@ -505,7 +530,8 @@ def _execute(plan, content, messages, user_text, spoken, cancel=None):
             raise Cancelled()
         observed = results + ([(error[0], f"FAILED: {error[1]}")] if error else [])
         messages += [{"role": "assistant", "content": content}, {"role": "user", "content": _observation(observed)}]
-        next_plan, content, ok = _plan(messages, spoken)
+        tier = router.choose(user_text, round_number + 1, has_data)
+        next_plan, content, ok = _plan(messages, spoken, tier, user_text)
         if cancel is not None and cancel.is_set():
             raise Cancelled()
         if not ok or next_plan is None:
