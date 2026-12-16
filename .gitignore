@@ -37,3 +37,6 @@ jarvis_mainframe.log.old
 mcp_servers.json
 jarvis_mcp_tokens.json
 jarvis_plugins.json
+
+# Long jobs: places, sites, drafts and call sheets Jarvis made for you
+jarvis_jobs/

@@ -2356,7 +2356,7 @@ TOOLS = {
 ONLINE_ONLY_TOOLS = {
     "spotify_play", "open_website", "web_search", "youtube_play", "youtube_search", "draft_email", "check_email",
     "reply_to_email", "send_pending", "schedule_event", "get_schedule", "whatsapp_message", "private_browse",
-    "close_tab", "set_availability", "review_code",
+    "close_tab", "set_availability", "review_code", "start_job",
 }
 
 
@@ -2402,6 +2402,52 @@ TOOLS.update({
     "reload_plugins": Tool(lambda: _plugins_call("reload"),
                            "Reload the Python plugins in the plugins folder after the user added or edited one."),
 })
+
+def _jobs_call(function_name, *args):
+    from brain import jobs
+
+    try:
+        return getattr(jobs, function_name)(*args)
+    except jobs.JobError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+# Long jobs with helper agents (brain/jobs.py)
+TOOLS.update({
+    "start_job": Tool(lambda goal: _jobs_call("start", goal),
+                      "Start a big, open-ended job that has several stages or works through many places or people, "
+                      "e.g. 'find every hotel in Goa without a website, build each one a site and get ready to "
+                      "call them'. Jarvis plans it, helper agents (Scout, Dev, Scribe, Operator) work on it in the "
+                      "background, and anything that contacts people waits for the user's review.",
+                      {"goal": _p("str", True, "the whole goal in the user's words")}),
+    "job_status": Tool(lambda which=None: _jobs_call("status", which),
+                       "Say how a job is going ('how's the hotel job going').",
+                       {"which": _p("str", False, "job number or words from its title; empty for the latest")}),
+    "cancel_job": Tool(lambda which=None: _jobs_call("cancel", which), "Stop a running job.",
+                       {"which": _p("str", False, "job number or words from its title")}),
+    "show_job": Tool(lambda which=None: _jobs_call("show", which),
+                     "Open a job's results page: every place found, its new website and what's waiting for review.",
+                     {"which": _p("str", False, "job number or words from its title")}),
+    "list_reviews": Tool(lambda: _jobs_call("list_reviews"),
+                         "List the emails, calls, publishes and actions waiting for the user's review."),
+    "approve_review": Tool(lambda number: _jobs_call("approve", number),
+                           "Approve one item waiting for review ('approve 3'). Emails open as drafts; calls open the "
+                           "call sheet; publishing asks the user to type CONFIRM.",
+                           {"number": _p("int", True, "the review number")}),
+    "reject_review": Tool(lambda number: _jobs_call("reject", number), "Drop one item waiting for review.",
+                          {"number": _p("int", True, "the review number")}),
+})
+
+
+@confirmed_action("job_publish")
+def _confirmed_job_publish(payload):
+    return _jobs_call("run_confirmed", payload["review_id"])
+
+
+@confirmed_action("job_call")
+def _confirmed_job_call(payload):
+    return _jobs_call("run_confirmed", payload["review_id"])
+
 
 BUILT_IN_TOOLS = frozenset(TOOLS)  # plugins may not replace these
 

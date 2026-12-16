@@ -10,8 +10,10 @@
  *   status   {online, model, locked, cpu, ram, cmds, user}
  *   tasks    [{id, title, status, seconds}]
  *   memory   [{text, added}]
+ *   jobs     [{id, title, status, running, steps: [{agent, label, status, progress}]}]
+ *   reviews  [{id, job, kind, title, body, to}]   items waiting for the user's approval
  *   boot     [[name, value, warn]]
- * The page calls back api.send(text) and api.wake().
+ * The page calls back api.send(text), api.wake() and api.review(id, "approve" | "reject").
  * Opened in a normal browser (no pywebview), it plays a demo so the design can be checked.
  */
 (() => {
@@ -392,6 +394,61 @@
     [...ul.children].forEach((li) => { if (!seen.has(li.dataset.id)) li.remove(); });
   }
 
+  const JOB_STATE = { running: "IN PROGRESS", review: "AWAITING REVIEW", done: "COMPLETE", failed: "FAILED", cancelled: "CANCELLED" };
+  function setJobs(list) {
+    const ul = $("jobs");
+    $("job-count").textContent = list.filter((j) => j.running).length;
+    if (!list.length) { ul.innerHTML = `<li class="empty mono">NO ACTIVE MISSIONS</li>`; return; }
+    ul.innerHTML = "";
+    list.forEach((j) => {
+      const li = document.createElement("li");
+      li.className = `job ${j.status}`;
+      const head = document.createElement("div");
+      head.className = "t";
+      head.innerHTML = `<span></span><i></i>`;
+      head.querySelector("span").textContent = `#${j.id} ${j.title}`;
+      head.querySelector("i").textContent = JOB_STATE[j.status] || String(j.status).toUpperCase();
+      const steps = document.createElement("ol");
+      j.steps.forEach((s) => {
+        const row = document.createElement("li");
+        row.className = s.status;
+        row.innerHTML = `<b></b><span></span><em></em>`;
+        row.querySelector("b").textContent = s.agent.toUpperCase();
+        row.querySelector("span").textContent = s.label;
+        row.querySelector("em").textContent = s.progress || "";
+        steps.appendChild(row);
+      });
+      li.append(head, steps);
+      ul.appendChild(li);
+    });
+  }
+
+  const openReviews = new Set();
+  const KIND = { email: "EMAIL DRAFT", call: "CALL SCRIPT", publish: "PUBLISH SITE", action: "LAPTOP ACTION" };
+  function setReviews(list) {
+    const ul = $("reviews");
+    $("review-count").textContent = list.length;
+    if (!list.length) { ul.innerHTML = `<li class="empty mono">NOTHING TO REVIEW</li>`; return; }
+    ul.innerHTML = "";
+    list.forEach((r) => {
+      const li = document.createElement("li");
+      li.className = "rev" + (openReviews.has(r.id) ? " open" : "");
+      li.innerHTML = `<div class="k"></div><div class="t"></div><div class="b"></div>
+        <div class="acts"><button class="ok">APPROVE</button><button class="no">REJECT</button><button class="more">READ</button></div>`;
+      li.querySelector(".k").textContent = `#${r.id} // ${KIND[r.kind] || r.kind.toUpperCase()}${r.to ? " // " + r.to : ""}`;
+      li.querySelector(".t").textContent = r.title;
+      li.querySelector(".b").textContent = r.body;
+      const decide = (d) => { li.style.opacity = 0.4; if (api) api.review(r.id, d); };
+      li.querySelector(".ok").onclick = () => decide("approve");
+      li.querySelector(".no").onclick = () => decide("reject");
+      li.querySelector(".more").onclick = () => {
+        li.classList.toggle("open");
+        li.classList.contains("open") ? openReviews.add(r.id) : openReviews.delete(r.id);
+      };
+      ul.appendChild(li);
+    });
+  }
+
   let memoryKeys = null;
   function setMemory(facts) {
     const ul = $("memory");
@@ -429,6 +486,8 @@
     status: setStatus,
     tasks: setTasks,
     memory: setMemory,
+    jobs: setJobs,
+    reviews: setReviews,
     boot: boot,
   };
   function dispatch(events) {
@@ -467,7 +526,7 @@
       demoTimers.forEach(clearTimeout);
       finishAll();
       feed.innerHTML = "";
-      setTasks([]); setMemory([]);
+      setTasks([]); setMemory([]); setJobs([]); setReviews([]);
     }
     api = window.pywebview.api;
     api.ready();
@@ -517,6 +576,17 @@
     at(8300, () => setTasks([
       { id: 4, title: "Accessibility sweep of the portfolio", status: "running", seconds: 42 },
       { id: 3, title: "Summarize today's mail", status: "done", seconds: 18 },
+    ]));
+    at(8600, () => setJobs([{ id: 1, title: "Websites for Goa hotels", status: "running", running: true, steps: [
+      { agent: "Scout", label: "Find hotels in Goa without a website", status: "done", progress: "" },
+      { agent: "Scout", label: "Double-check each place has no website", status: "done", progress: "" },
+      { agent: "Dev", label: "Build a website for each place", status: "running", progress: "6/9" },
+      { agent: "Scribe", label: "Write a call script for each place", status: "waiting", progress: "" },
+      { agent: "Scribe", label: "Write the report", status: "waiting", progress: "" },
+    ] }]));
+    at(9000, () => setReviews([
+      { id: 1, job: 1, kind: "email", title: "Email Casa Anjuna Guest House", to: "stay@casaanjuna.in", body: "Hi,\n\nI came across Casa Anjuna on the map and noticed you don't have a website yet, so I made you a free sample one..." },
+      { id: 2, job: 1, kind: "call", title: "Call Hotel Sea Breeze", to: "+91 832 227 1234", body: "Opening: Hi, this is Sarthak. I build websites for small hotels in Goa..." },
     ]));
     at(13000, () => setState("idle"));
   }
