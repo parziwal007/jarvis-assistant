@@ -69,6 +69,17 @@ volume, camera and more.
 | Plugins | "what's the weather in Pune?" (example plugin), "reload plugins" |
 | System | "volume up by 20%", "brightness 60", "take a screenshot", "record my screen", "record a video from my camera", "lock the laptop" |
 
+## Big jobs with helper agents
+
+Give Jarvis a whole goal, such as *"find every hotel in Goa without a website, build each one a site, and get ready to call them"*. It plans the job, shows it in the **Agent missions** panel, and works through it in the background while you keep talking:
+
+- **Scout** finds places on OpenStreetMap (free, no key), double-checks each one really has no website, and researches the web.
+- **Dev** builds a clean one-page website for every place, and opens a results page with all of them (`show me the results`).
+- **Scribe** writes a personal email and a short call script for each place, plus a report.
+- **Operator** does ordinary laptop steps with Jarvis's normal tools.
+
+Nothing contacts anyone or goes online by itself. Every email, call, publish and risky laptop action waits in **Awaiting your review**. Approve or reject with the panel buttons, or say *"approve 3"*. Emails open as drafts for you to send; calls open a call sheet with the number, script and site; publishing to Netlify and AI phone calls (ElevenLabs + Twilio, off by default) also need you to type CONFIRM. Jobs are saved in `jarvis_jobs/` and carry on after a restart. Settings are in `.env.example`.
+
 ## How it works
 
 ```mermaid

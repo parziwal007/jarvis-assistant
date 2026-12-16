@@ -74,6 +74,12 @@ class JarvisBridge:
         self._app.submit(str(text or ""))
         return True
 
+    def review(self, number, decision):
+        """The review panel's Approve / Reject buttons: handled like the typed command "approve 3"."""
+        verb = "approve" if str(decision).lower() == "approve" else "reject"
+        self._app.submit(f"{verb} {int(number)}")
+        return True
+
     def wake(self):
         if self._app.stop_speaking():  # clicking the orb while Jarvis talks cuts it short
             return True
@@ -194,6 +200,12 @@ class JarvisApp:
             from brain import tasks
 
             tasks.configure(self.notify, presence.is_away)
+            from brain import jobs
+
+            jobs.configure(self.notify, presence.is_away)
+            resumed = jobs.resume()  # jobs still running when Jarvis closed carry on
+            if resumed:
+                print(f"[Jobs] Resumed {resumed} job(s).")
             from brain import agent, routines
 
             agent.step_listener = self._on_step
@@ -530,6 +542,7 @@ class JarvisApp:
                 last_status = now
                 self.emit("status", self._status())
                 self._push_tasks()
+                self._push_jobs()
                 self._push_memory()
             time.sleep(0.15)
 
@@ -571,6 +584,19 @@ class JarvisApp:
         if current != self._last_tasks:
             self._last_tasks = current
             self.emit("tasks", current)
+
+    def _push_jobs(self):
+        locked = self.security is not None and self.security.is_locked()
+        try:
+            from brain import jobs
+
+            current = ([], []) if locked else (jobs.snapshot(), jobs.reviews_snapshot())
+        except Exception:
+            return
+        if current != getattr(self, "_last_jobs", None):
+            self._last_jobs = current
+            self.emit("jobs", current[0])
+            self.emit("reviews", current[1])
 
     def _push_memory(self):
         locked = self.security is not None and self.security.is_locked()

@@ -87,7 +87,15 @@
       <h2 class="mono">COMMUNICATION LOG <em>CH-01</em></h2>
       <div class="feed" id="feed"></div>
     </section>
-    <section class="panel readouts mono" style="--i:4">
+    <section class="panel private missions" style="--i:4">
+      <h2 class="mono">AGENT MISSIONS <em id="job-count">0</em></h2>
+      <ul class="jobs" id="jobs"><li class="empty mono">NO ACTIVE MISSIONS</li></ul>
+    </section>
+    <section class="panel private review-panel" style="--i:5">
+      <h2 class="mono">AWAITING YOUR REVIEW <em id="review-count">0</em></h2>
+      <ul class="reviews" id="reviews"><li class="empty mono">NOTHING TO REVIEW</li></ul>
+    </section>
+    <section class="panel readouts mono" style="--i:6">
       <div><span>UPTIME</span><b id="uptime">00:00:00</b></div>
       <div><span>LATENCY</span><b id="latency">-- MS</b></div>
       <div><span>COMMANDS</span><b id="cmds">000</b></div>

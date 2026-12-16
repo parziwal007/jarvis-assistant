@@ -100,6 +100,11 @@ def _planner_prompt(spoken=False):
         "\"meanwhile\". Jarvis then keeps listening and reports when it finishes, so \"reply\" says what you "
         "started. Quick actions, anything needing confirmation and media controls are never background. "
         "\"What are you working on\" means list_tasks; \"stop/cancel that task\" means cancel_task.\n"
+        "- Big jobs: a goal with several stages or many targets (\"find every X in Y and build/email/call "
+        "them\", \"research A then make B\") means ONE start_job call with the whole goal in the user's words; "
+        "never plan those stages yourself. \"How's the job going\" means job_status; \"show me the results\" "
+        "means show_job; \"what's waiting for me\" means list_reviews; \"approve/reject 3\" means "
+        "approve_review/reject_review.\n"
         "- For essays, letters, email bodies or any long writing, do NOT write the text yourself. Pass a clear "
         "instruction in \"write_about\" (or \"about\" for email) and the tool will write it.\n"
         "- \"Open Notepad and write X\" means write_in_notepad. \"Type X\" means type_text into the current window. "
@@ -448,7 +453,7 @@ def _handle_offline(user_text, source, reason):
     return offline.queue_request(user_text, source)
 
 
-FOREGROUND_TOOLS = {"cancel_task", "list_tasks", "power_action", "confirm_delete", "send_pending", "delete_item"}
+FOREGROUND_TOOLS = {"cancel_task", "list_tasks", "start_job", "approve_review", "reject_review", "power_action", "confirm_delete", "send_pending", "delete_item"}
 
 
 def _needs_foreground(plan):
