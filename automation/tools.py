@@ -2449,6 +2449,49 @@ def _confirmed_job_call(payload):
     return _jobs_call("run_confirmed", payload["review_id"])
 
 
+def _profile_call(function_name, *args):
+    from brain import profile
+
+    try:
+        return getattr(profile, function_name)(*args)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _recall_day(day="yesterday"):
+    try:
+        return ToolData(memory.recall_day(day))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+# How Jarvis talks to the user and what it has learned about them (brain/profile.py)
+TOOLS.update({
+    "set_preference": Tool(lambda key, value: _profile_call("set_preference", key, value),
+                           "Change how Jarvis talks to the user: \"be shorter\" -> verbosity short, \"more detail\" -> "
+                           "verbosity detailed, \"call me sir\" -> address sir, \"just call me by name\" -> address "
+                           "name, \"no titles\" -> address none, \"no jokes\" -> humour off, \"be funnier\" -> humour "
+                           "more, \"talk in Hinglish\" -> language hinglish.",
+                           {"key": _p("str", True, "address, verbosity, humour or language"),
+                            "value": _p("str", True, "address: sir/name/none; verbosity: short/normal/detailed; "
+                                        "humour: off/light/more; language: auto/english/hinglish")}),
+    "learn_style": Tool(lambda note: _profile_call("learn", note),
+                        "Keep a note about how the user likes Jarvis to behave, when they say so (\"always confirm "
+                        "before sending\", \"don't read me the whole list\", \"when I say code I mean VS Code\").",
+                        {"note": _p("str", True, "one short note in third person, e.g. 'Wants a confirmation before "
+                                    "anything is sent'")}),
+    "show_profile": Tool(lambda: _profile_call("describe"),
+                         "Say what Jarvis has learned about the user's style and habits (\"what have you learned "
+                         "about me\", \"how well do you know me\")."),
+    "forget_style": Tool(lambda about: _profile_call("forget", about),
+                         "Drop something Jarvis learned about the user's style or habits, or 'everything' to reset it.",
+                         {"about": _p("str", True, "words from the note, or 'everything'")}),
+    "recall_day": Tool(_recall_day,
+                       "Look up what the user and Jarvis did on a day (\"what did we do yesterday\", \"what was I "
+                       "working on Monday\"). Use \"done\": false and answer from the result in a sentence or two.",
+                       {"day": _p("str", False, "today, yesterday, a weekday, 'last time' or YYYY-MM-DD")}),
+})
+
 BUILT_IN_TOOLS = frozenset(TOOLS)  # plugins may not replace these
 
 

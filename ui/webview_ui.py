@@ -315,7 +315,13 @@ class JarvisApp:
             if speaker is not None and hasattr(speaker, "unduck"):
                 speaker.unduck()
         elif event == "confirm":
-            self.stop_speaking()
+            if self.stop_speaking():
+                try:
+                    from brain import profile
+
+                    profile.note_cut_off()  # talked over: a hint to keep replies shorter
+                except Exception:
+                    pass
 
     def _speaker_module(self):
         if hasattr(self.speak, "duck"):

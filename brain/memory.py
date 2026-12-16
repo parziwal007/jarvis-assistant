@@ -94,15 +94,155 @@ def recall(about=None):
     return "Here's what I remember: " + " ".join(f["text"].rstrip(".") + "." for f in facts[-15:])
 
 
-def prompt_section():
-    """The facts for the planner prompt (most recent first wins when trimming), or ""."""
+_STOP = {"the", "a", "an", "my", "that", "about", "i", "is", "me", "to", "of", "and", "you", "it", "in", "on",
+         "for", "what", "can", "please", "jarvis", "do", "this", "with", "at", "be", "are", "was", "who", "how",
+         "open", "tell", "your", "have", "has", "will", "just", "now"}
+ALWAYS_RECENT = 8  # the newest facts always come along, whatever the request is about
+
+
+def _stem(word):
+    for ending in ("ing", "es", "s"):
+        if len(word) > len(ending) + 2 and word.endswith(ending):
+            return word[: -len(ending)]
+    return word
+
+
+def _key_words(text):
+    return {_stem(w) for w in _words(text) - _STOP}
+
+
+def relevant(query, limit=PROMPT_FACTS):
+    """Facts ranked for a request: ones sharing words with it first, then the newest ones."""
+    facts = load()
+    if not facts:
+        return []
+    wanted = _key_words(query or "")
+    scored = []
+    for index, fact in enumerate(facts):
+        overlap = len(wanted & _key_words(fact["text"])) if wanted else 0
+        recency = index / max(len(facts), 1)  # 0 (oldest) .. 1 (newest)
+        newest = index >= len(facts) - ALWAYS_RECENT
+        scored.append((overlap * 2 + recency + (1.5 if newest else 0), index, fact))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    chosen = sorted(scored[:limit], key=lambda item: item[1])  # keep them in the order they were learned
+    return [fact for _, _, fact in chosen]
+
+
+def prompt_section(query=None):
+    """The facts for the planner prompt, or "". With a query, the facts that matter to it come first."""
     lines, size = [], 0
-    for fact in reversed(load()[-PROMPT_FACTS:]):
+    facts = relevant(query) if query else load()[-PROMPT_FACTS:]
+    for fact in reversed(facts):
         line = f"- {fact['text']}"
         if size + len(line) > PROMPT_CHARS:
             break
         lines.append(line)
         size += len(line)
-    if not lines:
+    section = ""
+    if lines:
+        section = "What you remember about the user (use it, don't recite it):\n" + "\n".join(reversed(lines))
+    diary = diary_section(query) if query else ""
+    return "\n\n".join(part for part in (section, diary) if part)
+
+
+# ----- diary: what you did together, day by day ----------------------------------------------------------
+
+DIARY_DAYS = 30
+DIARY_PER_DAY = 40
+
+
+def diary_path():
+    custom = os.getenv("JARVIS_DIARY_FILE", "").strip()
+    return Path(custom) if custom else PROJECT_ROOT / "jarvis_diary.json"
+
+
+def _load_diary():
+    try:
+        data = json.loads(diary_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def log_day(user_text, reply="", when=None):
+    """Writes one line about a finished request into today's diary."""
+    user_text = " ".join(str(user_text or "").split())
+    if not user_text:
+        return
+    when = when or datetime.datetime.now()
+    line = f"{when:%H:%M} {user_text[:160]}"
+    reply = " ".join(str(reply or "").split())
+    if reply:
+        line += f" -> {reply[:160]}"
+    with _LOCK:
+        diary = _load_diary()
+        day = diary.setdefault(when.date().isoformat(), [])
+        day.append(line)
+        del day[:-DIARY_PER_DAY]
+        for old in sorted(diary)[:-DIARY_DAYS]:
+            del diary[old]
+        path = diary_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(diary, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, path)
+
+
+_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _which_day(text, today=None):
+    """The date a request talks about ("yesterday", "on monday", "2026-12-14", "last time"), or None."""
+    today = today or datetime.date.today()
+    text = str(text or "").lower()
+    match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", text)
+    if match:
+        try:
+            return datetime.date.fromisoformat(match.group(1))
+        except ValueError:
+            pass
+    if re.search(r"\b(?:day before yesterday|parso)\b", text):
+        return today - datetime.timedelta(days=2)
+    if re.search(r"\b(?:yesterday|last night|kal)\b", text):
+        return today - datetime.timedelta(days=1)
+    if re.search(r"\b(?:today|this morning|earlier|aaj)\b", text):
+        return today
+    for number, name in enumerate(_WEEKDAYS):
+        if re.search(rf"\b(?:on |last )?{name}\b", text):
+            back = (today.weekday() - number) % 7 or 7
+            return today - datetime.timedelta(days=back)
+    if re.search(r"\b(?:last time|where were we|where did we leave|what were we (?:doing|working on)|"
+                 r"pick up where|continue (?:from|where))\b", text):
+        days = sorted(d for d in _load_diary() if d < today.isoformat())
+        return datetime.date.fromisoformat(days[-1]) if days else None
+    return None
+
+
+_PAST = re.compile(r"\b(?:did|were|was|we|had|asked|told|talked|worked|happened|last|earlier|done|kya kiya)\b",
+                   re.IGNORECASE)
+
+
+def diary_section(query):
+    """Diary lines for the day a question is about ("what did we do yesterday"), or ""."""
+    if not _PAST.search(str(query or "")):
         return ""
-    return "What you remember about the user (use it, don't recite it):\n" + "\n".join(reversed(lines))
+    day = _which_day(query)
+    if day is None:
+        return ""
+    lines = _load_diary().get(day.isoformat(), [])
+    if not lines:
+        return f"Your diary has nothing for {day:%A %d %B}."
+    return (f"Your diary for {day:%A %d %B} (what the user asked and what you said; use it to answer, "
+            "in a sentence or two):\n" + "\n".join(f"- {line}" for line in lines[-20:]))
+
+
+def recall_day(day="yesterday"):
+    """What the user and Jarvis did on a day, for the recall_day tool."""
+    date = _which_day(f"what did we do {day}") or _which_day(day)
+    if date is None:
+        raise ValueError("Which day? Say today, yesterday, a weekday or a date.")
+    lines = _load_diary().get(date.isoformat(), [])
+    if not lines:
+        return f"I don't have anything written down for {date:%A %d %B}."
+    requests = [line.split(" -> ")[0][6:] for line in lines]
+    return f"On {date:%A} you asked me to: " + "; ".join(requests[-12:]) + "."
