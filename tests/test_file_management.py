@@ -129,3 +129,29 @@ class FileManagementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextFileTests(FileManagementTests):
+    def test_create_text_file_in_a_named_folder(self):
+        reply = tools.create_text_file("todo", "buy milk", "college")
+        self.assertEqual((self.documents / "College" / "todo.txt").read_text(encoding="utf-8"), "buy milk")
+        self.assertIn("todo.txt", reply)
+
+    def test_create_text_file_defaults_to_desktop_and_never_overwrites(self):
+        tools.create_text_file("note", "one")
+        tools.create_text_file("note.txt", "two")
+        self.assertEqual((self.desktop / "note.txt").read_text(encoding="utf-8"), "one")
+        self.assertEqual((self.desktop / "note (2).txt").read_text(encoding="utf-8"), "two")
+
+    def test_quick_parser_leaves_other_folders_to_the_agent(self):
+        self.assertIsNone(app.parse_text_file_request(
+            "make a text file called smoke note in the capstone folder that says hello"))
+        self.assertIsNone(app.parse_text_file_request("create a file called list in documents containing eggs"))
+
+    def test_quick_parser_understands_that_says(self):
+        request = app.parse_text_file_request("make a text file called smoke note that says hello from jarvis")
+        self.assertEqual(request["filename"], "smoke note.txt")
+        self.assertEqual(request["content"], "hello from jarvis")
+        request = app.parse_text_file_request("create a file called todo on the desktop saying buy milk")
+        self.assertEqual(request["filename"], "todo.txt")
+        self.assertEqual(request["content"], "buy milk")

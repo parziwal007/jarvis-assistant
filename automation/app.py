@@ -269,12 +269,7 @@ def read_todo_tasks():
 
 def open_user_folder(folder_name):
     """Opens one of the user's standard folders."""
-    folders = {
-        "desktop": get_desktop_directory(),
-        "downloads": Path.home() / "Downloads",
-        "documents": Path.home() / "Documents",
-    }
-    folder = folders.get(folder_name)
+    folder = get_user_folders().get(folder_name)
     if not folder:
         return None
     try:
@@ -287,24 +282,34 @@ def open_user_folder(folder_name):
         return f"I could not open your {folder_name} folder: {exc}"
 
 
-def get_desktop_directory():
-    if os.name == "nt":
+# Windows shell folder ids (CSIDL). OneDrive often moves Desktop, Documents and Pictures out of the home
+# folder (C:\\Users\\you\\OneDrive\\Documents), so ask Windows where they really are.
+_CSIDL = {"desktop": 0x10, "documents": 0x05, "pictures": 0x27, "music": 0x0D, "videos": 0x0E}
+
+
+def known_folder(name):
+    """Where Windows really keeps one of the user's main folders (follows OneDrive redirection)."""
+    if os.name == "nt" and name in _CSIDL:
         try:
             import ctypes
 
             path_buffer = ctypes.create_unicode_buffer(260)
-            result = ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, path_buffer)
+            result = ctypes.windll.shell32.SHGetFolderPathW(None, _CSIDL[name], None, 0, path_buffer)
             if result == 0 and path_buffer.value:
                 return Path(path_buffer.value)
         except (AttributeError, OSError):
             pass
-    return Path.home() / "Desktop"
+    return Path.home() / name.capitalize()
+
+
+def get_desktop_directory():
+    return known_folder("desktop")
 
 
 def get_user_folders():
     return {
         "desktop": get_desktop_directory(),
-        "documents": Path.home() / "Documents",
+        "documents": known_folder("documents"),
         "downloads": Path.home() / "Downloads",
     }
 
@@ -326,13 +331,14 @@ def find_user_files(query, limit=10):
         return [], False
 
     matches = []
-    inspected = 0
     truncated = False
     ignored_directories = {".git", ".venv", "node_modules", "__pycache__"}
 
+    # Each folder gets its own budget, so a Desktop full of project files can't hide Documents and Downloads.
     for folder in get_user_folders().values():
         if not folder.is_dir():
             continue
+        inspected = 0
         for root, directories, filenames in os.walk(folder):
             directories[:] = [
                 name for name in directories
@@ -344,9 +350,11 @@ def find_user_files(query, limit=10):
                     matches.append(Path(root) / filename)
                     if len(matches) >= limit:
                         return matches, True
-                if inspected >= 5000:
+                if inspected >= 20000:
                     truncated = True
-                    return matches, truncated
+                    break
+            if inspected >= 20000:
+                break
     return matches, truncated
 
 
@@ -539,14 +547,21 @@ def parse_text_file_request(text_input):
         return None
 
     remainder = raw_command[marker.end():].strip()
+    # "...in the capstone folder", "...in documents": the agent's create_text_file tool handles other folders;
+    # this quick path only writes to the Desktop.
+    if re.search(r"\b(?:in|inside|into|under)\s+(?:the\s+|my\s+|a\s+)?(?!desktop\b)[\w' -]*?\bfolder\b"
+                 r"|\b(?:in|inside|into)\s+(?:the\s+|my\s+)?(?:documents|downloads|pictures|music|videos)\b",
+                 remainder, re.IGNORECASE):
+        return None
     explicit_content = re.search(
-        r"\b(?:with\s+(?:the\s+)?(?:content|text)|containing)\s+(.+)$",
+        r"\b(?:with\s+(?:the\s+)?(?:content|text)|containing|(?:that|which)\s+says|saying)\s+(.+)$",
         remainder,
         re.IGNORECASE,
     )
     topic_match = re.search(r"\babout\s+(.+)$", remainder, re.IGNORECASE)
     name_match = re.search(
-        r"\b(?:named|called)\s+(.+?)(?=\s+(?:with\s+(?:the\s+)?(?:content|text)|containing|on\s+(?:my\s+)?desktop)\b|$)",
+        r"\b(?:named|called)\s+(.+?)(?=\s+(?:with\s+(?:the\s+)?(?:content|text)|containing|(?:that|which)\s+says|"
+        r"saying|on\s+(?:my\s+|the\s+)?desktop)\b|$)",
         remainder,
         re.IGNORECASE,
     )

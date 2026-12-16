@@ -15,6 +15,17 @@ class RouterTests(unittest.TestCase):
         for text in ("open spotify", "Jarvis, set the volume to 30", "play lofi on youtube", "thanks", "pause"):
             self.assertEqual(router.choose(text), router.FAST, text)
 
+    def test_everyday_file_and_laptop_chores_stay_fast(self):
+        for text in ("move report.docx to documents", "create a folder called projects on desktop",
+                     "find my resume file", "rename the essay to final essay", "set brightness to 60",
+                     "turn off wifi", "copy the code folder to my pendrive", "delete the old report"):
+            self.assertEqual(router.choose(text), router.FAST, text)
+
+    def test_big_jobs_go_smart(self):
+        for text in ("find every hotel in goa without a website and build them one",
+                     "open each pdf in downloads and summarize it"):
+            self.assertEqual(router.choose(text), router.SMART, text)
+
     def test_thinking_requests_go_smart(self):
         for text in ("why is my laptop so slow lately", "explain how async works in python",
                      "help me decide between a mac and a thinkpad for college",
@@ -169,6 +180,19 @@ class SmartModelTests(unittest.TestCase):
         with patch.object(llm, "_request_gemini", side_effect=fake):
             self.assertEqual(llm.complete([{"role": "user", "content": "x"}], "S", tier="smart"),
                              ("fast answer", True))
+
+    def test_slow_smart_model_falls_back_to_fast_not_local(self):
+        def fake(messages, system_prompt=None, max_tokens=None, json_mode=False, model=None, timeout=20):
+            if model == "gemini-pro-latest":
+                raise TimeoutError("The read operation timed out")
+            return "fast", "fast answer"
+        with patch.object(llm, "_request_gemini", side_effect=fake), \
+                patch.object(llm, "mark_unreachable") as unreachable, \
+                patch.object(llm.local_model, "chat") as local:
+            self.assertEqual(llm.complete([{"role": "user", "content": "x"}], "S", tier="smart"),
+                             ("fast answer", True))
+        unreachable.assert_not_called()
+        local.assert_not_called()
 
     def test_agent_routes_by_request(self):
         reply = json.dumps({"actions": [], "reply": "Sure."})

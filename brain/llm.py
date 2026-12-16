@@ -126,7 +126,7 @@ SMART_MODEL_ENV = {
 
 
 SMART_MAX_TOKENS = _int_env("JARVIS_SMART_MAX_TOKENS", 4096)
-SMART_TIMEOUT = 40
+SMART_TIMEOUT = 25
 
 
 def get_smart_model(provider):
@@ -543,7 +543,12 @@ def _ask_smart(provider, messages, system_prompt, max_tokens, json_mode):
         return _request_openai_compatible(provider, messages, system_prompt, budget, json_mode, model=smart,
                                           timeout=SMART_TIMEOUT)
     except Exception as exc:
-        if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)) and not isinstance(exc, urllib.error.HTTPError):
+        # A slow or overloaded smart model is not a dead connection: use the fast model on the same provider
+        # instead of marking the provider unreachable and dropping to the (much slower) local model.
+        timed_out = isinstance(exc, TimeoutError) or "timed out" in str(exc).lower() or (
+            isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), TimeoutError))
+        if (not timed_out and isinstance(exc, (urllib.error.URLError, OSError))
+                and not isinstance(exc, urllib.error.HTTPError)):
             raise
         print(f"[LLM] Smart model {smart} didn't answer ({str(exc)[:80]}); using the fast one.")
         return None

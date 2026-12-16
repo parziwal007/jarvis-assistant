@@ -1279,11 +1279,11 @@ def _standard_folders():
     return {
         "desktop": desktop,
         "downloads": Path.home() / "Downloads",
-        "documents": Path.home() / "Documents",
-        "pictures": Path.home() / "Pictures",
-        "screenshots": Path.home() / "Pictures" / "Screenshots",
-        "music": Path.home() / "Music",
-        "videos": Path.home() / "Videos",
+        "documents": app.known_folder("documents"),
+        "pictures": app.known_folder("pictures"),
+        "screenshots": app.known_folder("pictures") / "Screenshots",
+        "music": app.known_folder("music"),
+        "videos": app.known_folder("videos"),
         "jarvis notes": desktop / "Jarvis Notes",
         "notes": desktop / "Jarvis Notes",
         "project": PROJECT_ROOT,
@@ -1592,6 +1592,27 @@ def create_folder(name, location=None):
     _show_folder(folder)
     _set_current_folder(folder)
     return f"Created the {clean} folder in {where}."
+
+
+def create_text_file(name, content="", location=None):
+    """Writes a new .txt file (on the Desktop unless told where) and remembers it as the last thing written."""
+    clean = _BAD_FOLDER_CHARS.sub("", str(name or "")).strip().strip(".")
+    clean = re.sub(r"\s+", " ", clean)[:100]
+    if not clean:
+        raise ToolError("What should I call the file?")
+    if not clean.lower().endswith(".txt"):
+        clean += ".txt"
+    parent = _resolve_folder(location, default=_standard_folders()["desktop"])
+    if not parent.is_dir():
+        raise ToolError(f"I couldn't find the {location} folder.")
+    path = _unique_path(parent / clean)
+    try:
+        path.write_text(str(content or ""), encoding="utf-8")
+    except OSError as exc:
+        raise ToolError(f"I couldn't write the file: {exc}") from exc
+    app.remember_last_file(path)
+    _set_current_folder(parent)
+    return f"Saved {path.name} in {_where(path)}."
 
 
 def _unique_path(path):
@@ -2248,6 +2269,12 @@ TOOLS = {
                           "(documents, downloads, or inside another folder by name).",
                           {"name": _p("str", True, "the new folder's name"),
                            "location": _p("str", False, "where to create it, e.g. desktop, documents, or a folder name")}),
+    "create_text_file": Tool(create_text_file, "Create a text file with the given text, in any folder (\"make a "
+                             "file called todo in my college folder that says buy milk\"). On the Desktop unless "
+                             "the user says where. For long writing (essays, letters) write the text yourself.",
+                             {"name": _p("str", True, "the file's name"),
+                              "content": _p("str", False, "the text to put in it"),
+                              "location": _p("str", False, "where: desktop, documents, downloads or a folder name")}),
     "save_to_folder": Tool(save_to_folder, "Move (or copy) a file or folder into another folder. Use name \"it\" for "
                            "the last thing Jarvis wrote.",
                            {"name": _p("str", True, "the file or folder to move, e.g. 'sun essay', 'report.pdf', 'it'"),

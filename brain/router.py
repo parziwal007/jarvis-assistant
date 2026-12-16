@@ -16,7 +16,10 @@ _SIMPLE_START = re.compile(
     r"^(?:(?:hey |ok |okay )?jarvis\W*)?(?:please |can you |could you |just )*"
     r"(?:open|close|play|pause|resume|stop|skip|mute|unmute|volume|set (?:the )?volume|turn (?:up|down|on|off)|"
     r"lock|sleep|shut ?down|restart|take a screenshot|screenshot|what(?:'s| is) the time|time|date|"
-    r"remind me|start recording|stop recording|send it|yes|no|cancel|thanks|thank you|hi|hello|hey)\b",
+    r"remind me|start recording|stop recording|send it|yes|no|cancel|thanks|thank you|hi|hello|hey|"
+    # everyday laptop and file chores: one tool call, never worth the slower model
+    r"create|make (?:a |me a )?(?:new )?(?:folder|file|note)|new folder|move|copy|rename|delete|find|search|"
+    r"show me|go to|set (?:the )?brightness|brightness|wi-?fi|bluetooth|dark mode|zip|unzip|empty)\b",
     re.IGNORECASE,
 )
 
@@ -63,7 +66,8 @@ def choose(user_text, round_number=1, saw_data=False):
     if saw_data or round_number >= 3:
         return SMART
     words = len(text.split())
-    if _SIMPLE_START.match(text) and words <= 12 and not re.search(r"\b(?:and then|after that|then)\b", text, re.I):
+    if (_SIMPLE_START.match(text) and words <= 12
+            and not re.search(r"\b(?:and then|after that|then|every|each)\b", text, re.I)):
         return FAST
     if words >= LONG_REQUEST_WORDS:
         return SMART
