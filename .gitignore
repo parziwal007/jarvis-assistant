@@ -28,6 +28,8 @@ Jarvis Notes/
 .DS_Store
 Thumbs.db
 jarvis_memory.json
+jarvis_profile.json
+jarvis_diary.json
 jarvis_routines.json
 jarvis_history.json
 jarvis_mainframe.log
