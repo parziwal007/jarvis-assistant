@@ -267,6 +267,10 @@ class JarvisWindow:
             from brain import tasks
 
             tasks.configure(self.notify, presence.is_away)
+            from brain import jobs
+
+            jobs.configure(self.notify, presence.is_away)
+            jobs.resume()
             from brain import agent, routines
 
             def run_routine(request):

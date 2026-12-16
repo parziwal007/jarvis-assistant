@@ -179,7 +179,7 @@ body {
 
 /* Side */
 .side { display: flex; flex-direction: column; min-height: 0; }
-.ops { padding: 10px 12px; margin-bottom: 18px; max-height: 40%; overflow-y: auto; }
+.ops { padding: 10px 12px; margin-bottom: 14px; max-height: 26%; overflow-y: auto; flex: none; }
 .mem { padding: 10px 12px; }
 .grow { flex: 1; min-height: 0; overflow-y: auto; }
 .tasks, .memory { list-style: none; margin: 0; padding: 0; }
@@ -220,3 +220,29 @@ body.still *, body.still *::before, body.still *::after { animation: none !impor
 .gauge span { position: absolute; left: 0; right: 0; bottom: -14px; font-size: 9.5px; }
 .readouts .cells { padding-bottom: 12px; }
 @media (max-width: 1100px) { .brand span { display: none; } }
+
+/* Agent missions (long jobs) and the review queue */
+.jobs, .reviews { list-style: none; margin: 0; padding: 0; }
+.job { padding: 8px 10px; margin-bottom: 8px; border-left: 2px solid var(--c); background: rgba(39, 216, 255, .04); animation: msgin .35s both; }
+.job .t { font-size: 12.5px; color: var(--text); display: flex; justify-content: space-between; gap: 8px; }
+.job .t i { font-style: normal; font-size: 10.5px; letter-spacing: 1px; color: var(--dim); }
+.job.running .t i { color: var(--c); }
+.job.review .t i { color: var(--amber); }
+.job.done .t i { color: var(--green); }
+.job ol { list-style: none; margin: 6px 0 0; padding: 0; }
+.job li { display: grid; grid-template-columns: 62px 1fr auto; gap: 6px; font-size: 11px; color: var(--dim); padding: 1px 0; }
+.job li b { font-weight: 400; letter-spacing: 1px; }
+.job li.running { color: var(--text); } .job li.running b { color: var(--amber); }
+.job li.running b::before { content: "◐ "; display: inline-block; animation: rot .8s linear infinite; }
+.job li.done b { color: var(--green); } .job li.failed b { color: var(--red); }
+.review-label .count { color: var(--amber); border-color: var(--amber); }
+.reviews-frame:has(.rev) { border-color: rgba(255, 178, 56, .55); box-shadow: 0 0 14px rgba(255, 178, 56, .12); }
+.rev { padding: 8px 10px; margin-bottom: 8px; border-left: 2px solid var(--amber); background: rgba(255, 178, 56, .05); animation: msgin .35s both; }
+.rev .t { font-size: 12.5px; color: var(--text); }
+.rev .k { font-size: 10.5px; letter-spacing: 1px; color: var(--amber); }
+.rev .b { font-size: 11.5px; color: var(--dim); white-space: pre-wrap; max-height: 0; overflow: hidden; transition: max-height .3s; }
+.rev.open .b { max-height: 260px; overflow-y: auto; margin-top: 4px; }
+.rev .acts { display: flex; gap: 6px; margin-top: 6px; }
+.rev button { font: 10.5px var(--mono); letter-spacing: 1.2px; padding: 3px 10px; cursor: pointer; background: transparent; color: var(--dim); border: 1px solid var(--edge); }
+.rev button.ok { color: #021018; background: var(--amber); border-color: var(--amber); }
+.rev button:hover { filter: brightness(1.2); }

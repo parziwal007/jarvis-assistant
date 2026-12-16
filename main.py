@@ -22,6 +22,7 @@ from brain import llm
 from mouth import speaker
 from brain import agent
 from brain import tasks
+from brain import jobs
 from brain import persona
 from automation import security
 
@@ -126,7 +127,7 @@ def handle_command(text_input, source="typed"):
         return response, should_close
     if security.enabled() and security.is_locked():
         return response, should_close
-    held = tasks.take_held()
+    held = " ".join(filter(None, [tasks.take_held(), jobs.take_held()]))
     if held and isinstance(response, str):
         response = f"{response} {held}".strip()
     return response, should_close
@@ -201,6 +202,13 @@ def _handle_command(text_input, source="typed"):
             return f"Created your text file on the Desktop: {file_path}.", False
         except (OSError, ValueError) as exc:
             return f"I could not create the text file: {exc}", False
+
+    quick_review = jobs.quick_command(text_input)  # "approve 3" / "reject 3" (also the HUD review buttons)
+    if isinstance(quick_review, app.ConfirmationRequest):
+        _PENDING_ACTION = quick_review
+        return quick_review.prompt, False
+    if quick_review:
+        return quick_review, False
 
     action_response = app.trigger_action(text_input)
     if isinstance(action_response, app.ConfirmationRequest):
