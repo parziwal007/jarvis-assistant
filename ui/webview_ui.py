@@ -553,6 +553,10 @@ class JarvisApp:
 
             status["cpu"] = psutil.cpu_percent()
             status["ram"] = psutil.virtual_memory().percent
+            battery = psutil.sensors_battery()
+            status["battery"] = (
+                {"percent": round(battery.percent), "plugged": bool(battery.power_plugged)} if battery else None
+            )
         except Exception:
             pass
         return status
@@ -643,7 +647,7 @@ def run_ui(handle_command, listener, speak):
         pass
     window = webview.create_window(
         "Jarvis", url=str(WEB_DIR / "index.html"), js_api=JarvisBridge(app),
-        width=width, height=height, min_size=(960, 640), background_color="#07090f",
+        width=width, height=height, min_size=(960, 640), background_color="#010812",
     )
     app.window = window
     window.events.closed += lambda: app.close(destroy=False)

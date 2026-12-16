@@ -7,107 +7,211 @@
  *   thinking true / false             show or clear the "processing" line
  *   step     {label, status}          a tool step in the work log ("run" | "ok" | "fail")
  *   reply    {text, interim}          Jarvis's answer, typed out like a terminal (interim: "on it" while working)
- *   status   {online, model, locked, cpu, ram, cmds, user}
+ *   status   {online, model, locked, cpu, ram, battery: {percent, plugged}, cmds, user}
  *   tasks    [{id, title, status, seconds}]
  *   memory   [{text, added}]
  *   boot     [[name, value, warn]]
  * The page calls back api.send(text) and api.wake().
- * Opened in a normal browser (no pywebview), it plays a demo so the design can be checked.
+ * Opened in a normal browser (no pywebview), it plays a demo so the design can be checked;
+ * ?snapshot=<state> freezes it in one state for screenshots.
  */
 (() => {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const feed = $("feed");
+  const params = new URLSearchParams(location.search);
+  const STILL = params.has("snapshot");
 
   // ------------------------------------------------------------------ states
   const STATES = {
     //          colour     dim        title          subtitle                       spin pulse size
-    idle:      ["#27d8ff", "#0f5a70", "STANDING BY", "SAY “JARVIS” OR TYPE BELOW", 0.6, 0.8, 0.04],
-    listening: ["#27d8ff", "#1690b0", "LISTENING",   "GO AHEAD, {name}",            1.4, 2.2, 0.10],
-    thinking:  ["#ffb238", "#8a5a12", "PROCESSING",  "WORKING ON IT",               4.5, 3.0, 0.06],
-    speaking:  ["#5cf2ff", "#1aa6c4", "SPEAKING",    "VOICE OUTPUT ACTIVE",         1.8, 6.0, 0.16],
-    locked:    ["#ff4d5e", "#7a1e28", "LOCKED",      "AUTHORIZATION REQUIRED",      0.4, 1.0, 0.05],
-    error:     ["#ff4d5e", "#7a1e28", "MIC ERROR",   "",                            0.3, 0.6, 0.03],
+    idle:      ["#48e4ff", "#0f5a78", "STANDING BY", "SAY “JARVIS” OR TYPE BELOW", 0.6, 0.8, 0.04],
+    listening: ["#48e4ff", "#1690b0", "LISTENING",   "GO AHEAD, {name}",            1.4, 2.2, 0.10],
+    thinking:  ["#ffae2e", "#8a5a12", "PROCESSING",  "WORKING ON IT",               4.5, 3.0, 0.06],
+    speaking:  ["#7cf4ff", "#1aa6c4", "SPEAKING",    "VOICE OUTPUT ACTIVE",         1.8, 6.0, 0.16],
+    locked:    ["#ff3d4f", "#7a1e28", "LOCKED",      "AUTHORIZATION REQUIRED",      0.4, 1.0, 0.05],
+    error:     ["#ff3d4f", "#7a1e28", "MIC ERROR",   "",                            0.3, 0.6, 0.03],
   };
-  const BG = [2, 6, 12], EDGE = [19, 64, 92], WHITE = [255, 255, 255];
+  const BG = [1, 8, 18], EDGE = [22, 70, 110], WHITE = [255, 255, 255];
   let state = "idle", userName = "SARTHAK";
 
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * Math.max(0, Math.min(1, t)));
   const rgb = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const deg = (d) => (d * Math.PI) / 180;
+
+  // Text that "decodes" from random glyphs into the real words, like the films' HUD readouts.
+  const GLYPHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#%&@<>/\\";
+  function decode(el, text) {
+    clearInterval(el._decode);
+    if (STILL) { el.textContent = text; return; }
+    let n = 0;
+    el._decode = setInterval(() => {
+      n += 1;
+      el.textContent = [...text].map((ch, i) => (ch === " " || i < n * 1.6 ? ch : GLYPHS[(Math.random() * GLYPHS.length) | 0])).join("");
+      if (n * 1.6 >= text.length) { clearInterval(el._decode); el.textContent = text; }
+    }, 28);
+  }
 
   function setState(next, sub) {
     if (!STATES[next]) return;
     const changed = next !== state;
+    const prev = state;
     state = next;
     const [, , title, defSub] = STATES[next];
     const text = (sub || defSub).replace("{name}", userName).toUpperCase();
-    const t = $("state-title"), s = $("state-sub");
-    t.textContent = title;
-    s.textContent = text ? `// ${text}` : "";
-    if (changed) [t, s].forEach((el) => { el.classList.remove("glitch"); void el.offsetWidth; el.classList.add("glitch"); });
+    if (changed || !$("state-title").textContent) decode($("state-title"), title);
+    $("state-sub").textContent = text ? `// ${text}` : "";
     document.body.className = document.body.className.replace(/\bs-\w+/g, "").trim() + ` s-${next}`;
     $("mic").classList.toggle("on", next === "listening");
+    if (changed && prev) logEvent(`STATE <b>${title}</b>`, next === "locked" || next === "error" ? "x" : next === "thinking" ? "w" : "");
   }
 
-  // ------------------------------------------------------------------ arc reactor
+  // ------------------------------------------------------------------ the reactor stage
+  // A particle-cloud core inside the arc reactor's rings, a gyroscope of tilted holo-rings around it,
+  // eight radial markers, data callouts, and a perspective grid floor underneath.
   const orb = $("orb"), g = orb.getContext("2d");
   const wave = $("wave"), wg = wave.getContext("2d");
-  const R = { angle: 0, sweep: 0, phase: 0, colour: hex("#27d8ff"), dim: hex("#0f5a70") };
-  let mic = 0, micSmooth = 0;
+  const radar = $("radar"), rg = radar.getContext("2d");
+  const R = { angle: 0, sweep: 0, phase: 0, spinY: 0, floor: 0, colour: hex("#48e4ff"), dim: hex("#0f5a78") };
+  let mic = 0, micSmooth = 0, voice = 0, pulse = 0;
   const ARCS = [];
   for (const [rad, extent, width, count] of [[0.80, 70, 5, 3], [0.67, 38, 2.5, 4], [0.55, 110, 3.5, 2]])
     for (let k = 0; k < count; k++) ARCS.push({ rad, extent, width, offset: (360 / count) * k, idx: ARCS.length });
-  const PARTICLES = Array.from({ length: 26 }, () => ({ a: Math.random() * 6.28, r: 0.45 + Math.random() * 0.5, s: 0.2 + Math.random() * 0.8, z: Math.random() }));
-  const deg = (d) => (d * Math.PI) / 180;
+  const PARTICLES = Array.from({ length: 30 }, () => ({ a: Math.random() * 6.28, r: 0.45 + Math.random() * 0.5, s: 0.2 + Math.random() * 0.8, z: Math.random() }));
+  // points spread evenly over a sphere (Fibonacci lattice)
+  const SPHERE_N = 520;
+  const SPHERE = Array.from({ length: SPHERE_N }, (_, i) => {
+    const y = 1 - (i / (SPHERE_N - 1)) * 2, rad = Math.sqrt(1 - y * y), t = i * 2.399963;
+    return { x: Math.cos(t) * rad, y, z: Math.sin(t) * rad, n: Math.random() * 6.28 };
+  });
 
-  function circle(x, y, r) { g.beginPath(); g.arc(x, y, Math.max(0, r), 0, Math.PI * 2); }
+  let W = 0, H = 0, dpr = 1;
+  function fit() {
+    dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    const w = Math.max(1, Math.round(orb.clientWidth * dpr)), h = Math.max(1, Math.round(orb.clientHeight * dpr));
+    if (w !== orb.width || h !== orb.height) { orb.width = w; orb.height = h; }
+    W = w; H = h;
+  }
+  window.addEventListener("resize", fit);
 
-  function drawReactor(dt, time) {
-    const [col, dim, , , spin, pulseSpeed, pulseSize] = STATES[state];
-    R.colour = mix(R.colour, hex(col), dt * 6);
-    R.dim = mix(R.dim, hex(dim), dt * 6);
-    R.angle = (R.angle + spin * 60 * dt) % 360;
-    R.sweep = (R.sweep + (90 + spin * 40) * dt) % 360;
-    R.phase += pulseSpeed * dt;
-    micSmooth += (mic - micSmooth) * Math.min(1, dt * 12);
-    const voice = state === "listening" ? micSmooth : state === "speaking" ? 0.25 + 0.3 * Math.abs(Math.sin(time * 9) * Math.sin(time * 3.1)) : 0;
-    const pulse = (Math.sin(R.phase * Math.PI) + 1) / 2;
+  function circle(ctx, x, y, r) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2); }
+
+  function drawFloor(cx, horizon, C) {
+    // perspective grid that streams towards the viewer
+    g.save();
+    g.beginPath(); g.rect(0, horizon, W, H - horizon); g.clip();
+    const depth = H - horizon;
+    const fade = g.createLinearGradient(0, horizon, 0, H);
+    fade.addColorStop(0, rgb(C, 0)); fade.addColorStop(0.35, rgb(C, 0.16)); fade.addColorStop(1, rgb(C, 0.05));
+    g.strokeStyle = fade; g.lineWidth = 1 * dpr;
+    for (let k = -14; k <= 14; k++) {
+      g.beginPath(); g.moveTo(cx + k * W * 0.012, horizon); g.lineTo(cx + k * W * 0.16, H); g.stroke();
+    }
+    const rows = 9;
+    for (let k = 0; k < rows; k++) {
+      const t = (k + R.floor) / rows, y = horizon + depth * t * t;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
+    }
+    g.restore();
+  }
+
+  function drawGyro(cx, cy, r, C) {
+    // two tilted rings that read as 3D orbits around the reactor
+    g.save(); g.translate(cx, cy);
+    for (const [tilt, dir, rx, ry] of [[-18, 1, 1.22, 0.30], [24, -1, 1.12, 0.24]]) {
+      g.save(); g.rotate(deg(tilt + Math.sin(R.angle * 0.01) * 4));
+      g.strokeStyle = rgb(C, 0.28); g.lineWidth = 1.2 * dpr;
+      g.setLineDash([2 * dpr, 7 * dpr]); g.lineDashOffset = -R.angle * dir * 0.6;
+      g.beginPath(); g.ellipse(0, 0, r * rx, r * ry, 0, 0, Math.PI * 2); g.stroke();
+      g.setLineDash([]);
+      g.strokeStyle = rgb(C, 0.55); g.lineWidth = 2 * dpr;
+      const a0 = deg(R.angle * dir * 1.3);
+      g.beginPath(); g.ellipse(0, 0, r * rx, r * ry, 0, a0, a0 + 0.9); g.stroke();
+      // a bright node riding the orbit
+      const a = deg(R.angle * dir * 1.3) + 0.9;
+      g.fillStyle = rgb(mix(C, WHITE, 0.6)); g.shadowColor = rgb(C); g.shadowBlur = 10 * dpr;
+      circle(g, Math.cos(a) * r * rx, Math.sin(a) * r * ry, 2.6 * dpr); g.fill(); g.shadowBlur = 0;
+      g.restore();
+    }
+    g.restore();
+  }
+
+  function drawMarkers(cx, cy, r, C) {
+    g.save(); g.translate(cx, cy); g.rotate(deg(R.angle * 0.05));
+    g.strokeStyle = rgb(C, 0.22); g.lineWidth = 1 * dpr; circle(g, 0, 0, r * 1.06); g.stroke();
+    for (let i = 0; i < 8; i++) {
+      g.save(); g.rotate(deg(i * 45));
+      g.fillStyle = rgb(C, i % 2 ? 0.45 : 0.85);
+      g.beginPath(); g.moveTo(0, -r * 1.06 + 7 * dpr); g.lineTo(-5 * dpr, -r * 1.06 - 3 * dpr); g.lineTo(5 * dpr, -r * 1.06 - 3 * dpr); g.closePath(); g.fill();
+      g.fillRect(-0.5 * dpr, -r * 1.16, 1 * dpr, r * 0.06);
+      g.restore();
+    }
+    // a bracketed arc segment that slowly circles the outside
+    g.rotate(deg(-R.angle * 0.12));
+    g.strokeStyle = rgb(C, 0.5); g.lineWidth = 3 * dpr;
+    g.beginPath(); g.arc(0, 0, r * 1.11, deg(200), deg(250)); g.stroke();
+    g.beginPath(); g.arc(0, 0, r * 1.11, deg(20), deg(42)); g.stroke();
+    g.restore();
+  }
+
+  function drawCallouts(cx, cy, r, C) {
+    const spin = STATES[state][4];
+    const labels = [
+      [-140, "CORE SYNC", `${(99.2 + pulse * 0.7).toFixed(2)}%`],
+      [-35, "SPIN RATE", `${(spin * 60).toFixed(0)} RPM`],
+      [150, "VOICE GAIN", `${Math.round(voice * 100)}%`],
+    ];
+    g.font = `${10.5 * dpr}px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+    g.textBaseline = "alphabetic";
+    for (const [a, name, value] of labels) {
+      const ang = deg(a), x1 = cx + Math.cos(ang) * r * 0.94, y1 = cy + Math.sin(ang) * r * 0.94;
+      const x2 = cx + Math.cos(ang) * r * 1.3, y2 = cy + Math.sin(ang) * r * 1.3;
+      const right = Math.cos(ang) > 0, x3 = x2 + (right ? 1 : -1) * r * 0.32;
+      if (x3 < 6 * dpr || x3 > W - 6 * dpr) continue;
+      g.strokeStyle = rgb(C, 0.45); g.lineWidth = 1 * dpr;
+      g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.lineTo(x3, y2); g.stroke();
+      g.fillStyle = rgb(C); circle(g, x1, y1, 2.2 * dpr); g.fill();
+      g.textAlign = right ? "right" : "left";
+      g.fillStyle = rgb(mix(EDGE, C, 0.75)); g.fillText(name, x3, y2 - 5 * dpr);
+      g.fillStyle = rgb(mix(C, WHITE, 0.5)); g.fillText(value, x3, y2 + 13 * dpr);
+    }
+  }
+
+  function drawReactor(cx, cy, r, dt, time) {
+    const [, , , , spin, , pulseSize] = STATES[state];
     const C = R.colour;
-    const W = orb.width, cx = W / 2, cy = W / 2, r = W * 0.46;
-    g.clearRect(0, 0, W, W);
-    g.lineCap = "butt";
 
     // bloom behind everything
-    const bloom = g.createRadialGradient(cx, cy, r * 0.1, cx, cy, r * 1.08);
-    bloom.addColorStop(0, rgb(C, 0.22 + pulse * 0.08 + voice * 0.2));
-    bloom.addColorStop(0.45, rgb(C, 0.07));
+    const bloom = g.createRadialGradient(cx, cy, r * 0.1, cx, cy, r * 1.25);
+    bloom.addColorStop(0, rgb(C, 0.2 + pulse * 0.08 + voice * 0.2));
+    bloom.addColorStop(0.45, rgb(C, 0.06));
     bloom.addColorStop(1, rgb(C, 0));
-    g.fillStyle = bloom; g.fillRect(0, 0, W, W);
+    g.fillStyle = bloom; g.fillRect(cx - r * 1.3, cy - r * 1.3, r * 2.6, r * 2.6);
 
     // outer tick ring
     g.save(); g.translate(cx, cy); g.rotate(deg(-R.angle * 0.08));
-    for (let i = 0; i < 72; i++) {
-      const major = i % 6 === 0, a = deg(i * 5);
-      const inner = r - (major ? 20 : 11);
-      g.strokeStyle = rgb(mix(EDGE, C, major ? 0.35 + pulse * 0.3 : 0.18), 1);
-      g.lineWidth = major ? 3 : 1.3;
-      g.beginPath(); g.moveTo(Math.cos(a) * inner, Math.sin(a) * inner); g.lineTo(Math.cos(a) * (r - 4), Math.sin(a) * (r - 4)); g.stroke();
+    for (let i = 0; i < 90; i++) {
+      const major = i % 5 === 0, a = deg(i * 4);
+      const inner = r - (major ? 18 : 9) * dpr;
+      g.strokeStyle = rgb(mix(EDGE, C, major ? 0.45 + pulse * 0.3 : 0.22));
+      g.lineWidth = (major ? 2.6 : 1.1) * dpr;
+      g.beginPath(); g.moveTo(Math.cos(a) * inner, Math.sin(a) * inner); g.lineTo(Math.cos(a) * (r - 3 * dpr), Math.sin(a) * (r - 3 * dpr)); g.stroke();
     }
     g.restore();
-    g.strokeStyle = rgb(mix(EDGE, C, 0.45)); g.lineWidth = 1.5; circle(cx, cy, r - 2); g.stroke();
-    g.setLineDash([3, 9]); g.strokeStyle = rgb(mix(EDGE, C, 0.35)); circle(cx, cy, r * 0.9); g.stroke(); g.setLineDash([]);
+    g.strokeStyle = rgb(mix(EDGE, C, 0.5)); g.lineWidth = 1.4 * dpr; circle(g, cx, cy, r - 1 * dpr); g.stroke();
+    g.setLineDash([3 * dpr, 9 * dpr]); g.strokeStyle = rgb(mix(EDGE, C, 0.38)); circle(g, cx, cy, r * 0.9); g.stroke(); g.setLineDash([]);
 
     // radar sweep with a fading trail
     if (g.createConicGradient) {
       const sweep = g.createConicGradient(deg(R.sweep - 50), cx, cy);
-      sweep.addColorStop(0, rgb(C, 0)); sweep.addColorStop(50 / 360, rgb(C, 0.32)); sweep.addColorStop(50.5 / 360, rgb(C, 0)); sweep.addColorStop(1, rgb(C, 0));
+      sweep.addColorStop(0, rgb(C, 0)); sweep.addColorStop(50 / 360, rgb(C, 0.26)); sweep.addColorStop(50.5 / 360, rgb(C, 0)); sweep.addColorStop(1, rgb(C, 0));
       g.fillStyle = sweep;
-      g.beginPath(); g.arc(cx, cy, r * 0.86, 0, Math.PI * 2); g.arc(cx, cy, r * 0.45, 0, Math.PI * 2, true); g.fill();
+      g.beginPath(); g.arc(cx, cy, r * 0.86, 0, Math.PI * 2); g.arc(cx, cy, r * 0.47, 0, Math.PI * 2, true); g.fill();
     }
     const sa = deg(R.sweep);
-    g.strokeStyle = rgb(mix(C, WHITE, 0.3), 0.9); g.lineWidth = 2; g.shadowColor = rgb(C); g.shadowBlur = 12;
-    g.beginPath(); g.moveTo(cx + Math.cos(sa) * r * 0.45, cy + Math.sin(sa) * r * 0.45); g.lineTo(cx + Math.cos(sa) * r * 0.86, cy + Math.sin(sa) * r * 0.86); g.stroke();
+    g.strokeStyle = rgb(mix(C, WHITE, 0.3), 0.85); g.lineWidth = 1.6 * dpr; g.shadowColor = rgb(C); g.shadowBlur = 10 * dpr;
+    g.beginPath(); g.moveTo(cx + Math.cos(sa) * r * 0.47, cy + Math.sin(sa) * r * 0.47); g.lineTo(cx + Math.cos(sa) * r * 0.86, cy + Math.sin(sa) * r * 0.86); g.stroke();
 
     // rotating arc segments, glowing
     for (const a of ARCS) {
@@ -116,89 +220,163 @@
       const speed = a.rad > 0.7 ? 1 : 1.7;
       const start = deg(a.offset + R.angle * dir * speed);
       g.strokeStyle = a.idx % 2 === 0 ? rgb(C) : rgb(mix(C, BG, 0.45));
-      g.shadowBlur = a.idx % 2 === 0 ? 14 : 4;
-      g.lineWidth = a.width * 1.4;
+      g.shadowBlur = (a.idx % 2 === 0 ? 14 : 4) * dpr;
+      g.lineWidth = a.width * 1.3 * dpr;
       g.beginPath(); g.arc(cx, cy, rad, start, start + deg(a.extent)); g.stroke();
     }
 
     // orbiting particles
-    g.shadowBlur = 6;
+    g.shadowBlur = 0;
     for (const p of PARTICLES) {
       p.a += dt * p.s * (0.4 + spin * 0.25);
       const pr = r * p.r;
       g.fillStyle = rgb(mix(C, WHITE, 0.4), 0.25 + p.z * 0.6);
-      circle(cx + Math.cos(p.a) * pr, cy + Math.sin(p.a) * pr, 1 + p.z * 1.6); g.fill();
+      circle(g, cx + Math.cos(p.a) * pr, cy + Math.sin(p.a) * pr, (1 + p.z * 1.6) * dpr); g.fill();
     }
 
     // inner ring, reacting to the voice
-    const inner = r * 0.40 + pulse * r * pulseSize * 0.2 + voice * r * 0.05;
-    g.shadowBlur = 16; g.strokeStyle = rgb(mix(R.dim, C, pulse)); g.lineWidth = 3;
-    circle(cx, cy, inner); g.stroke();
-    // voice ripple
+    const inner = r * 0.44 + pulse * r * pulseSize * 0.2 + voice * r * 0.05;
+    g.shadowBlur = 16 * dpr; g.strokeStyle = rgb(mix(R.dim, C, pulse)); g.lineWidth = 2.6 * dpr;
+    circle(g, cx, cy, inner); g.stroke();
     if (voice > 0.05) {
-      g.strokeStyle = rgb(C, 0.5 * voice); g.lineWidth = 1.5;
-      circle(cx, cy, inner + 6 + voice * r * 0.1); g.stroke();
+      g.strokeStyle = rgb(C, 0.5 * voice); g.lineWidth = 1.4 * dpr;
+      circle(g, cx, cy, inner + 6 * dpr + voice * r * 0.1); g.stroke();
     }
     g.shadowBlur = 0;
 
-    // crosshair marks
-    g.strokeStyle = rgb(mix(EDGE, C, 0.7)); g.lineWidth = 2;
-    for (let i = 0; i < 4; i++) {
-      const a = deg(i * 90 + 45 + R.angle * 0.3);
-      g.beginPath(); g.moveTo(cx + Math.cos(a) * r * 0.30, cy + Math.sin(a) * r * 0.30); g.lineTo(cx + Math.cos(a) * r * 0.36, cy + Math.sin(a) * r * 0.36); g.stroke();
+    // particle-cloud core: a slowly turning sphere of points that swells with the voice
+    const sr = r * (0.33 + pulse * pulseSize * 0.25 + voice * 0.06);
+    const cy_ = Math.cos(R.spinY), sy_ = Math.sin(R.spinY), tilt = 0.42, ct = Math.cos(tilt), st = Math.sin(tilt);
+    const hot = mix(C, WHITE, 0.55);
+    for (const p of SPHERE) {
+      const wob = 1 + voice * 0.18 * Math.sin(time * 7 + p.n * 3) + (state === "thinking" ? 0.05 * Math.sin(time * 5 + p.n) : 0);
+      const x = (p.x * cy_ - p.z * sy_) * wob, z0 = (p.x * sy_ + p.z * cy_) * wob, y0 = p.y * wob;
+      const y = y0 * ct - z0 * st, z = y0 * st + z0 * ct;
+      const depth = (z + 1) / 2;
+      g.fillStyle = rgb(depth > 0.6 ? hot : C, 0.12 + depth * 0.75);
+      const s = (0.6 + depth * 1.3) * dpr;
+      g.fillRect(cx + x * sr - s / 2, cy + y * sr - s / 2, s, s);
     }
 
-    // the core: layered glow and a hot centre
-    const core = r * (0.19 + pulse * pulseSize * 0.6 + voice * 0.08);
-    const glow = g.createRadialGradient(cx, cy, core * 0.2, cx, cy, core * 2.2);
-    glow.addColorStop(0, rgb(mix(C, WHITE, 0.7), 1));
-    glow.addColorStop(0.42, rgb(mix(C, WHITE, 0.35 + pulse * 0.25), 0.95));
-    glow.addColorStop(0.5, rgb(C, 0.5));
+    // crosshair marks
+    g.strokeStyle = rgb(mix(EDGE, C, 0.7)); g.lineWidth = 2 * dpr;
+    for (let i = 0; i < 4; i++) {
+      const a = deg(i * 90 + 45 + R.angle * 0.3);
+      g.beginPath(); g.moveTo(cx + Math.cos(a) * r * 0.37, cy + Math.sin(a) * r * 0.37); g.lineTo(cx + Math.cos(a) * r * 0.41, cy + Math.sin(a) * r * 0.41); g.stroke();
+    }
+
+    // the hot reactor centre
+    const core = r * (0.09 + pulse * pulseSize * 0.3 + voice * 0.05);
+    const glow = g.createRadialGradient(cx, cy, core * 0.15, cx, cy, core * 2.6);
+    glow.addColorStop(0, rgb(mix(C, WHITE, 0.85), 1));
+    glow.addColorStop(0.35, rgb(mix(C, WHITE, 0.4 + pulse * 0.2), 0.9));
+    glow.addColorStop(0.6, rgb(C, 0.35));
     glow.addColorStop(1, rgb(C, 0));
-    g.fillStyle = glow; circle(cx, cy, core * 2.2); g.fill();
-    g.strokeStyle = rgb(WHITE, 0.25); g.lineWidth = 1; circle(cx, cy, core * 0.98); g.stroke();
+    g.fillStyle = glow; circle(g, cx, cy, core * 2.6); g.fill();
 
     if (state === "locked") {
-      const w = r * 0.15;
-      g.fillStyle = "rgba(245,250,255,.95)"; g.strokeStyle = "rgba(245,250,255,.95)"; g.lineWidth = 7;
+      const w = r * 0.13;
+      g.fillStyle = "rgba(255,240,242,.96)"; g.strokeStyle = "rgba(255,240,242,.96)"; g.lineWidth = 6 * dpr;
       g.beginPath(); g.arc(cx, cy - w * 0.45, w * 0.65, Math.PI, 0); g.stroke();
       g.fillRect(cx - w, cy - w * 0.4, w * 2, w * 1.5);
-      g.fillStyle = rgb(C); circle(cx, cy + w * 0.3, w * 0.22); g.fill();
+      g.fillStyle = rgb(C); circle(g, cx, cy + w * 0.3, w * 0.22); g.fill();
     }
   }
 
-  // ------------------------------------------------------------------ voice meter
-  const BARS = 40, levels = new Array(BARS).fill(0.05);
-  let meterT = 0;
-  function drawMeter(dt) {
-    meterT += dt;
-    const W = wave.width, H = wave.height, gap = 5, bw = (W - gap * (BARS - 1)) / BARS;
-    wg.clearRect(0, 0, W, H);
-    const C = R.colour;
-    for (let i = 0; i < BARS; i++) {
-      const centre = 1 - Math.abs(i - (BARS - 1) / 2) / (BARS / 2);
-      let target;
-      if (state === "speaking") target = 0.25 + 0.75 * Math.random() * (0.4 + 0.6 * centre);
-      else if (state === "listening") target = 0.06 + micSmooth * (0.5 + 0.5 * Math.random()) * (0.3 + 0.7 * centre);
-      else if (state === "thinking") { const pos = (meterT * 14) % (BARS * 1.6); target = 0.08 + 0.7 * Math.max(0, 1 - Math.abs(i - pos) / 3); }
-      else target = 0.05 + 0.04 * (Math.sin(meterT * 2 + i * 0.5) + 1);
-      levels[i] += (target - levels[i]) * Math.min(1, dt * 14);
-      const h = Math.max(2, H * 0.9 * levels[i]);
-      wg.fillStyle = rgb(mix(EDGE, C, 0.35 + levels[i] * 0.65));
-      wg.shadowColor = rgb(C); wg.shadowBlur = levels[i] > 0.3 ? 8 : 0;
-      wg.fillRect(i * (bw + gap), H - h, bw, h);
+  function drawStage(dt, time) {
+    if (!W || Math.round(orb.clientWidth * Math.min(1.5, window.devicePixelRatio || 1)) !== W) fit();
+    const [col, dim, , , spin, pulseSpeed] = STATES[state];
+    R.colour = mix(R.colour, hex(col), STILL ? 1 : dt * 6);
+    R.dim = mix(R.dim, hex(dim), STILL ? 1 : dt * 6);
+    R.angle = (R.angle + spin * 60 * dt) % 36000;
+    R.sweep = (R.sweep + (90 + spin * 40) * dt) % 360;
+    R.phase += pulseSpeed * dt;
+    R.spinY += dt * (0.25 + spin * 0.12);
+    R.floor = (R.floor + dt * (0.18 + spin * 0.05)) % 1;
+    micSmooth += (mic - micSmooth) * Math.min(1, dt * 12);
+    voice = state === "listening" ? micSmooth : state === "speaking" ? 0.25 + 0.3 * Math.abs(Math.sin(time * 9) * Math.sin(time * 3.1)) : 0;
+    pulse = (Math.sin(R.phase * Math.PI) + 1) / 2;
+
+    g.clearRect(0, 0, W, H);
+    const r = Math.min(W * 0.3, H * 0.36), cx = W / 2, cy = H * 0.47;
+    drawFloor(cx, cy + r * 0.55, R.colour);
+    drawGyro(cx, cy, r, R.colour);
+    drawMarkers(cx, cy, r, R.colour);
+    drawReactor(cx, cy, r, dt, time);
+    drawCallouts(cx, cy, r, R.colour);
+  }
+
+  // ------------------------------------------------------------------ voice waveform
+  let waveT = 0, amp = 0.05;
+  function drawWave(dt) {
+    waveT += dt;
+    const Wd = wave.width, Hd = wave.height, mid = Hd / 2, C = R.colour;
+    let target;
+    if (state === "speaking") target = voice;
+    else if (state === "listening") target = 0.05 + micSmooth * 0.9;
+    else if (state === "thinking") target = 0.12;
+    else target = 0.04;
+    amp += (target - amp) * Math.min(1, dt * 10);
+    wg.clearRect(0, 0, Wd, Hd);
+    // scale ticks
+    wg.fillStyle = rgb(mix(EDGE, C, 0.3));
+    for (let x = 0; x <= Wd; x += 25) wg.fillRect(x, Hd - (x % 100 ? 5 : 10), 1, x % 100 ? 5 : 10);
+    wg.fillRect(0, mid, Wd, 1);
+    const lines = [[1, 0.95, 2.4], [0.6, 0.45, 1.4], [-0.45, 0.25, 1]];
+    for (const [k, alpha, lw] of lines) {
+      wg.beginPath();
+      for (let x = 0; x <= Wd; x += 4) {
+        const u = x / Wd, env = Math.sin(Math.PI * u) ** 1.6;
+        let y = Math.sin(u * 22 + waveT * 9 * k) * 0.55 + Math.sin(u * 51 - waveT * 13) * 0.3 + Math.sin(u * 9 + waveT * 4) * 0.25;
+        if (state === "thinking") y = Math.exp(-(((u - ((waveT * 0.6) % 1.2) + 0.1) * 9) ** 2)) * Math.sin(u * 90) * 2.4;
+        const py = mid + y * env * amp * mid * 2.2 * k;
+        x ? wg.lineTo(x, py) : wg.moveTo(x, py);
+      }
+      wg.strokeStyle = rgb(mix(C, WHITE, k > 0.9 ? 0.25 : 0), alpha);
+      wg.lineWidth = lw; wg.shadowColor = rgb(C); wg.shadowBlur = k > 0.9 ? 10 : 0;
+      wg.stroke();
     }
+    wg.shadowBlur = 0;
+  }
+
+  // ------------------------------------------------------------------ operations radar
+  let taskList = [];
+  function drawRadar() {
+    const S = radar.width, c = S / 2, r = S * 0.46, C = R.colour;
+    rg.clearRect(0, 0, S, S);
+    rg.strokeStyle = rgb(C, 0.3); rg.lineWidth = 1.5;
+    for (const k of [1, 0.66, 0.33]) { circle(rg, c, c, r * k); rg.stroke(); }
+    rg.beginPath(); rg.moveTo(c - r, c); rg.lineTo(c + r, c); rg.moveTo(c, c - r); rg.lineTo(c, c + r); rg.stroke();
+    const sweep = deg(R.sweep * 1.3);
+    if (rg.createConicGradient) {
+      const cg = rg.createConicGradient(sweep - deg(70), c, c);
+      cg.addColorStop(0, rgb(C, 0)); cg.addColorStop(70 / 360, rgb(C, 0.4)); cg.addColorStop(70.5 / 360, rgb(C, 0)); cg.addColorStop(1, rgb(C, 0));
+      rg.fillStyle = cg; circle(rg, c, c, r); rg.fill();
+    }
+    rg.strokeStyle = rgb(mix(C, WHITE, 0.4)); rg.lineWidth = 2;
+    rg.beginPath(); rg.moveTo(c, c); rg.lineTo(c + Math.cos(sweep) * r, c + Math.sin(sweep) * r); rg.stroke();
+    for (const t of taskList) {
+      const id = Number(t.id) || String(t.id).length;
+      const a = deg((id * 137.5) % 360), d = r * (0.3 + ((id * 0.37) % 0.6));
+      const behind = ((sweep - a) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      const glow = Math.max(0.35, 1 - behind / 3);
+      const col = t.status === "running" ? C : t.status === "done" ? hex("#3cf0a6") : hex("#ffae2e");
+      rg.fillStyle = rgb(col, glow); rg.shadowColor = rgb(col); rg.shadowBlur = 10 * glow;
+      circle(rg, c + Math.cos(a) * d, c + Math.sin(a) * d, t.status === "running" ? 6 : 4.5); rg.fill();
+    }
+    rg.shadowBlur = 0;
   }
 
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    drawReactor(dt, now / 1000);
-    drawMeter(dt);
+    drawStage(dt, now / 1000);
+    drawWave(dt);
+    drawRadar();
+    tickClock();
     requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
 
   // ------------------------------------------------------------------ communication log
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -336,47 +514,92 @@
     feed.appendChild(el);
   }
 
-  // ------------------------------------------------------------------ readouts and panels
-  function setGauge(id, value) {
-    const box = $(id + "-g");
-    box.style.setProperty("--p", Math.round(value));
-    box.classList.toggle("hot", value >= 85);
-    $(id).textContent = `${Math.round(value)}%`;
+  // ------------------------------------------------------------------ event stream (footer)
+  const events = [];
+  function logEvent(html, cls = "") {
+    const t = new Date().toLocaleTimeString("en-GB", { hour12: false });
+    events.unshift(`<span class="${cls}">${t} ${html}</span>`);
+    events.length = Math.min(events.length, 14);
+    $("events").innerHTML = events.join("");
   }
 
-  let cmds = 0;
+  // ------------------------------------------------------------------ readouts, alerts and panels
+  function setMeter(id, value, label, level) {
+    const box = $(id);
+    box.querySelector("i").style.setProperty("--p", `${Math.max(0, Math.min(100, value))}%`);
+    box.querySelector("b").textContent = label;
+    box.classList.toggle("hot", level === "warn");
+    box.classList.toggle("crit", level === "crit");
+  }
+
+  const S = { online: null, locked: null, cpu: null, ram: null, battery: null };
+  let cmds = 0, alertKey = "";
   function setStatus(s) {
+    Object.assign(S, s);
     if (s.user) userName = String(s.user).toUpperCase();
     if (s.online != null) {
-      $("net-pill").className = "tag " + (s.online ? "on" : "off");
+      $("net-pill").className = "pill " + (s.online ? "on" : "warn");
       $("net-text").textContent = s.online ? "ONLINE" : "OFFLINE";
       $("net").textContent = s.online ? "ONLINE" : "OFFLINE";
-      $("net").className = s.online ? "ok" : "warn";
+      $("net").className = s.online ? "ok" : "warn-t";
     }
-    if (s.model) $("model-pill").textContent = String(s.model).toUpperCase();
+    if (s.model) { $("model-text").textContent = String(s.model).toUpperCase(); $("core").textContent = String(s.model).toUpperCase(); }
     if (s.locked != null) {
       const locked = s.locked === true;
-      $("lock-pill").textContent = s.locked === "off" ? "NO PASSWORD" : locked ? "LOCKED" : "UNLOCKED";
-      $("lock-pill").className = locked ? "warn" : "";
+      $("lock-text").textContent = s.locked === "off" ? "NO PASSWORD" : locked ? "LOCKED" : "SECURE";
+      $("lock-pill").className = "pill " + (s.locked === "off" ? "" : locked ? "crit" : "on");
       $("sec").textContent = s.locked === "off" ? "OPEN" : locked ? "LOCKED" : "CLEARED";
       $("sec").className = s.locked === "off" ? "" : locked ? "bad" : "ok";
       $("input").type = locked ? "password" : "text";
-      $("input").placeholder = locked ? "ENTER PASSWORD…" : "ENTER COMMAND…";
+      $("input").placeholder = locked ? "ENTER PASSPHRASE…" : "ENTER COMMAND…";
     }
-    if (s.cpu != null) setGauge("cpu", s.cpu);
-    if (s.ram != null) setGauge("ram", s.ram);
-    if (s.cmds != null) cmds = s.cmds;
-    $("ticker").textContent = `SESSION ${String(cmds).padStart(3, "0")} CMDS // VOICE: WHISPER // MAIL: WATCHING // MEMORY: ${$("mem-count").textContent} FACTS // SAY “LOCK YOURSELF” TO SECURE`;
+    if (s.cpu != null) setMeter("m-cpu", s.cpu, `${Math.round(s.cpu)}%`, s.cpu >= 95 ? "crit" : s.cpu >= 85 ? "warn" : "");
+    if (s.ram != null) setMeter("m-ram", s.ram, `${Math.round(s.ram)}%`, s.ram >= 95 ? "crit" : s.ram >= 88 ? "warn" : "");
+    if (s.battery !== undefined) {
+      const b = s.battery;
+      if (!b) setMeter("m-bat", 100, "AC", "");
+      else {
+        const low = !b.plugged && b.percent <= 15 ? "crit" : !b.plugged && b.percent <= 25 ? "warn" : "";
+        setMeter("m-bat", b.percent, `${Math.round(b.percent)}%${b.plugged ? " ⚡" : ""}`, low);
+      }
+    }
+    if (s.cmds != null) { cmds = s.cmds; $("cmds").textContent = String(cmds).padStart(3, "0"); }
+    updateAlert();
+  }
+
+  // Amber for "keep an eye on this", red for "act now", like the suit's helmet display.
+  function updateAlert() {
+    const list = [];
+    const b = S.battery;
+    if (b && !b.plugged && b.percent <= 15) list.push(["crit", `POWER CRITICAL // BATTERY ${Math.round(b.percent)}%`]);
+    if (S.cpu >= 95) list.push(["crit", `CPU OVERLOAD // ${Math.round(S.cpu)}%`]);
+    if (S.ram >= 95) list.push(["crit", `MEMORY EXHAUSTED // ${Math.round(S.ram)}%`]);
+    if (S.online === false) list.push(["warn", "NETWORK LINK LOST // LOCAL SYSTEMS ONLY"]);
+    if (b && !b.plugged && b.percent > 15 && b.percent <= 25) list.push(["warn", `LOW POWER // BATTERY ${Math.round(b.percent)}%`]);
+    if (S.cpu >= 85 && S.cpu < 95) list.push(["warn", `HIGH CPU LOAD // ${Math.round(S.cpu)}%`]);
+    if (S.ram >= 88 && S.ram < 95) list.push(["warn", `HIGH MEMORY USE // ${Math.round(S.ram)}%`]);
+    const top = list[0];
+    const diag = $("diag").closest(".panel");
+    diag.classList.toggle("warn", !!top && top[0] === "warn");
+    diag.classList.toggle("crit", !!top && top[0] === "crit");
+    $("alert").className = "alert mono" + (top ? ` show ${top[0]}` : "");
+    if (top) $("alert-text").textContent = top[1];
+    $("status-line").textContent = top ? top[1] : "ALL SYSTEMS NOMINAL";
+    $("status-line").className = top ? (top[0] === "crit" ? "bad" : "warn-t") : "";
+    const key = top ? top[1].split(" //")[0] : "";
+    if (key && key !== alertKey) logEvent(`ALERT <b>${key}</b>`, top[0] === "crit" ? "x" : "w");
+    alertKey = key;
   }
 
   const fmtSecs = (n) => (n < 60 ? `${n}S` : `${Math.floor(n / 60)}M ${n % 60}S`);
   function setTasks(list) {
+    taskList = list || [];
     const ul = $("tasks");
-    $("task-count").textContent = list.filter((t) => t.status === "running").length;
-    if (!list.length) { ul.innerHTML = `<li class="empty mono">NO BACKGROUND OPERATIONS</li>`; return; }
+    $("task-count").textContent = taskList.filter((t) => t.status === "running").length;
+    if (!taskList.length) { ul.innerHTML = `<li class="empty mono">NO BACKGROUND OPERATIONS</li>`; return; }
     ul.querySelector(".empty")?.remove();
     const seen = new Set();
-    list.forEach((t) => {
+    taskList.forEach((t) => {
       seen.add(String(t.id));
       let li = ul.querySelector(`[data-id="${t.id}"]`);
       if (!li) {
@@ -384,8 +607,10 @@
         li.dataset.id = t.id;
         li.innerHTML = `<div class="t"></div><div class="s"></div>`;
         ul.appendChild(li);
+        logEvent(`OPERATION <b>#${esc(t.id)}</b> ${esc(String(t.title).toUpperCase().slice(0, 40))}`);
       }
       li.className = `task ${t.status}`;
+      li.title = t.title;
       li.querySelector(".t").textContent = `#${t.id} ${t.title}`;
       li.querySelector(".s").textContent = t.status === "running" ? `RUNNING // ${fmtSecs(t.seconds)}` : String(t.status).toUpperCase();
     });
@@ -396,6 +621,7 @@
   function setMemory(facts) {
     const ul = $("memory");
     $("mem-count").textContent = facts.length;
+    $("facts").textContent = facts.length;
     if (!facts.length) { ul.innerHTML = `<li class="empty mono">MEMORY BANK EMPTY</li>`; memoryKeys = new Set(); return; }
     const before = memoryKeys;
     memoryKeys = new Set(facts.map((f) => f.text));
@@ -404,32 +630,46 @@
       const li = document.createElement("li");
       li.textContent = f.text;
       li.title = f.added ? `Stored ${f.added}` : "";
-      if (before && !before.has(f.text)) li.classList.add("fresh");
+      if (before && !before.has(f.text)) { li.classList.add("fresh"); logEvent("MEMORY <b>FACT STORED</b>"); }
       else li.style.animationDelay = `${Math.min(i, 12) * 0.05}s`;
       ul.appendChild(li);
     });
   }
 
-  function clock() {
+  const started = Date.now();
+  let lastSecond = -1;
+  const pad = (n) => String(n).padStart(2, "0");
+  function tickClock() {
     const now = new Date();
-    $("time-big").textContent = now.toLocaleTimeString("en-GB", { hour12: false });
-    $("clock").textContent = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+    $("hundredths").textContent = "." + pad(Math.floor(now.getMilliseconds() / 10));
+    if (now.getSeconds() === lastSecond) return;
+    lastSecond = now.getSeconds();
+    $("clock").textContent = now.toLocaleTimeString("en-GB", { hour12: false });
     $("date").textContent = now.toLocaleDateString("en-GB").replace(/\//g, ".");
     $("day").textContent = now.toLocaleDateString("en-GB", { weekday: "long" }).toUpperCase();
+    const up = Math.floor((Date.now() - started) / 1000);
+    $("uptime").textContent = `${pad(Math.floor(up / 3600))}:${pad(Math.floor(up / 60) % 60)}:${pad(up % 60)}`;
   }
-  setInterval(clock, 1000); clock();
+
+  // time from a command to Jarvis's first answer
+  let sentAt = 0;
+  function answered() {
+    if (!sentAt) return;
+    $("latency").textContent = `${Math.round(performance.now() - sentAt)} MS`;
+    sentAt = 0;
+  }
 
   // ------------------------------------------------------------------ wiring
   const handlers = {
     state: (p) => (typeof p === "string" ? setState(p) : setState(p.state, p.sub)),
-    user: (p) => addUser(p.text, p.via),
+    user: (p) => { sentAt = performance.now(); addUser(p.text, p.via); logEvent(`INPUT <b>${p.via === "voice" ? "VOICE" : "TEXT"}</b>`); },
     thinking: (p) => thinking(p !== false),
-    step: (p) => step(p.label, p.status),
-    reply: (p) => reply(p.text, p.interim),
+    step: (p) => { step(p.label, p.status); if (p.status !== "ok") logEvent(`${p.status === "fail" ? "FAILED" : "EXEC"} <b>${esc(String(p.label).toUpperCase().slice(0, 40))}</b>`, p.status === "fail" ? "x" : ""); },
+    reply: (p) => { answered(); reply(p.text, p.interim); },
     status: setStatus,
     tasks: setTasks,
     memory: setMemory,
-    boot: boot,
+    boot: (lines) => { boot(lines); logEvent("SYSTEM <b>BOOT SEQUENCE COMPLETE</b>"); },
   };
   function dispatch(events) {
     for (const [kind, payload] of events || []) {
@@ -474,19 +714,23 @@
     poll();
   });
 
+  setTimeout(() => document.body.classList.remove("booting"), 1600);
+  fit();
+  requestAnimationFrame(frame);
+
   // ------------------------------------------------------------------ demo (plain browser only)
   function demoSend(text) {
-    addUser(text, "typed");
+    handlers.user({ text, via: "typed" });
     setState("thinking"); thinking(true);
-    demoTimers.push(setTimeout(() => step("Analysing request", "ok"), 700));
-    demoTimers.push(setTimeout(() => { setState("speaking"); reply(`Acknowledged: ${text}. In the live system I would carry that out now.`); }, 1300));
+    demoTimers.push(setTimeout(() => handlers.step({ label: "Analysing request", status: "ok" }), 700));
+    demoTimers.push(setTimeout(() => { setState("speaking"); handlers.reply({ text: `Acknowledged: ${text}. In the live system I would carry that out now.` }); }, 1300));
     demoTimers.push(setTimeout(() => setState("idle"), 4200));
   }
 
   function demo(snapshot) {
     demoRan = true;
     const at = (ms, fn) => (snapshot ? fn() : demoTimers.push(setTimeout(fn, ms)));
-    setStatus({ online: true, model: "Cloud AI", locked: false, cpu: 42, ram: 74, cmds: 3, user: "Sarthak" });
+    setStatus({ online: true, model: "Cloud AI", locked: false, cpu: 42, ram: 74, battery: { percent: 81, plugged: true }, cmds: 3, user: "Sarthak" });
     setMemory([
       { text: "Sister is Priya", added: "2026-12-02" },
       { text: "Portfolio project lives in Desktop/portfolio", added: "2026-12-05" },
@@ -494,41 +738,51 @@
       { text: "Exams start on 18 December", added: "2026-12-10" },
     ]);
     setStatus({ locked: true });
-    boot([["Core systems", "Online", 0], ["Voice recognition", "Active", 0], ["Language model", "Cloud + local", 0], ["Mail monitor", "Armed", 0], ["Security", "Locked", 1]]);
+    handlers.boot([["Core systems", "Online", 0], ["Voice recognition", "Active", 0], ["Language model", "Cloud + local", 0], ["Mail monitor", "Armed", 0], ["Security", "Locked", 1]]);
     if (!snapshot) {
       setState("locked");
       at(900, () => reply("Jarvis is locked. Please say the password, or type it below."));
-      at(2400, () => { addUser("(hidden while Jarvis is locked)", "voice"); setState("thinking"); });
-      at(2900, () => { setStatus({ locked: false }); setState("speaking"); reply("Password accepted. Welcome back, Sarthak."); });
+      at(2400, () => { handlers.user({ text: "(hidden while Jarvis is locked)", via: "voice" }); setState("thinking"); });
+      at(2900, () => { setStatus({ locked: false }); setState("speaking"); handlers.reply({ text: "Password accepted. Welcome back, Sarthak." }); });
     } else {
       setStatus({ locked: false });
       reply("Password accepted. Welcome back, Sarthak.");
     }
     at(3600, () => { setState("listening"); mic = 0.6; });
-    at(4600, () => { mic = 0; addUser("open my portfolio in VS Code and find bugs", "voice"); });
-    at(4800, () => { setState("thinking"); thinking(true); });
-    at(5200, () => step("Opening folder portfolio", "ok"));
-    at(5800, () => step("Opening VS Code", "ok"));
-    at(6400, () => step("Reviewing code app.js, contact.js", snapshot ? "ok" : "run"));
+    at(4600, () => { mic = 0; handlers.user({ text: "open my portfolio in VS Code and find bugs", via: "voice" }); });
+    at(4800, () => { setState("thinking"); thinking(true); setStatus({ cpu: 88 }); });
+    at(5200, () => handlers.step({ label: "Opening folder portfolio", status: "ok" }));
+    at(5800, () => handlers.step({ label: "Opening VS Code", status: "ok" }));
+    at(6400, () => handlers.step({ label: "Reviewing code app.js, contact.js", status: snapshot ? "ok" : "run" }));
     at(8200, () => {
       setState("speaking");
-      reply("Two issues found in your portfolio:\n- The contact form never checks for an empty email, so blank messages get sent.\n- menu.js runs before the page loads, so the mobile menu button does nothing.\nShall I patch both?");
+      setStatus({ cpu: 46 });
+      handlers.reply({ text: "Two issues found in your portfolio, sir:\n- The contact form never checks for an empty email, so blank messages get sent.\n- menu.js runs before the page loads, so the mobile menu button does nothing.\nShall I patch both?" });
     });
     at(8300, () => setTasks([
       { id: 4, title: "Accessibility sweep of the portfolio", status: "running", seconds: 42 },
       { id: 3, title: "Summarize today's mail", status: "done", seconds: 18 },
+      { id: 2, title: "Back up Documents to D:", status: "running", seconds: 130 },
     ]));
     at(13000, () => setState("idle"));
   }
 
-  const params = new URLSearchParams(location.search);
-  if (params.has("snapshot")) {
+  if (STILL) {
     document.body.classList.add("still");
+    document.body.classList.remove("booting");
     demo(true);
     finishAll();
     const shot = params.get("snapshot") || "speaking";
-    if (shot === "locked") { feed.innerHTML = ""; setStatus({ locked: true }); boot([["Core systems", "Online", 0], ["Voice recognition", "Active", 0], ["Security", "Locked", 1]]); reply("Jarvis is locked. Please say the password, or type it below."); finishAll(); $("input").value = "hunter22"; }
-    setState(shot);
+    if (shot === "locked") {
+      feed.innerHTML = "";
+      setStatus({ locked: true });
+      boot([["Core systems", "Online", 0], ["Voice recognition", "Active", 0], ["Security", "Locked", 1]]);
+      reply("Jarvis is locked. Please say the password, or type it below.");
+      finishAll();
+      $("input").value = "hunter22";
+    }
+    if (shot === "alert") { setStatus({ cpu: 93, battery: { percent: 19, plugged: false } }); }
+    setState(shot === "alert" ? "thinking" : shot);
     mic = 0.6;
   } else {
     setState("idle");
