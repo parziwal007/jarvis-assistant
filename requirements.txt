@@ -10,3 +10,4 @@ python-dotenv
 icalendar
 recurring-ical-events
 opencv-python
+pywebview

@@ -104,13 +104,61 @@ def _synthesize_online(text, audio_path, voice_name, rate, pitch):
     return audio_path
 
 
+_stop_requested = threading.Event()
+_sapi_process = None
+
+
+def stop():
+    """Stops whatever Jarvis is saying right now (e.g. the user typed "stop" during a long essay)."""
+    # Only set the flag here. Calling sounddevice from this (other) thread while the speech thread plays and
+    # the microphone stream runs crashed Jarvis outright (heap corruption, 0xc0000374). The playing thread's
+    # own audio callback sees the flag and goes silent within one audio block.
+    _stop_requested.set()
+    process = _sapi_process
+    if process is not None and process.poll() is None:
+        try:
+            process.kill()
+        except OSError:
+            pass
+
+
 def _play(audio_path):
     try:
+        if _stop_requested.is_set():
+            return
         audio, sample_rate = sf.read(audio_path, dtype="float32")
-        sd.play(audio, sample_rate)
-        sd.wait()
+        _output(audio, sample_rate)
     finally:
         _remove(audio_path)
+
+
+BLOCK_FRAMES = 1024  # ~40 ms at 24 kHz: how quickly a stop is heard
+
+
+def _output(audio, sample_rate):
+    """Plays audio on this thread's own output stream and returns early, silently, once stop() is called."""
+    if audio.ndim == 1:
+        audio = audio.reshape(-1, 1)
+    position = 0
+    finished = threading.Event()
+
+    def callback(outdata, frames, _time, _status):
+        nonlocal position
+        if _stop_requested.is_set():
+            outdata.fill(0)
+            raise sd.CallbackStop
+        chunk = audio[position:position + frames]
+        outdata[:len(chunk)] = chunk
+        if len(chunk) < frames:
+            outdata[len(chunk):] = 0
+            raise sd.CallbackStop
+        position += frames
+
+    with sd.OutputStream(samplerate=sample_rate, channels=audio.shape[1], dtype="float32",
+                         blocksize=BLOCK_FRAMES, callback=callback, finished_callback=finished.set):
+        while not finished.wait(0.05):
+            if _stop_requested.is_set():
+                break  # leaving the with-block closes the stream from this same thread
 
 
 def _remove(path):
@@ -151,6 +199,8 @@ def _speak_neural(text, voice_name=None, rate=None, pitch=None):
 
     def produce():
         for chunk in chunks[1:]:
+            if _stop_requested.is_set():
+                break
             try:
                 ready.put(_synthesize(chunk, voice_name, rate, pitch))
             except Exception as exc:
@@ -164,10 +214,11 @@ def _speak_neural(text, voice_name=None, rate=None, pitch=None):
         path = ready.get()
         if path is None:
             break
-        _play(path)
+        _play(path)  # skips (and deletes) the rest once stop() was called
 
 
 def _speak_windows(text):
+    global _sapi_process
     command = (
         f'Add-Type -AssemblyName System.speech; '
         f'$text = [Console]::In.ReadToEnd(); '
@@ -179,16 +230,23 @@ def _speak_windows(text):
         f'$synth.Volume = 100; '
         f'$synth.Speak($text)'
     )
-    result = subprocess.run(
+    if _stop_requested.is_set():
+        return
+    process = subprocess.Popen(
         ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-        input=text,
-        text=True,
+        stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip()[:300])
+    _sapi_process = process
+    try:
+        _, error = process.communicate(text)
+    finally:
+        _sapi_process = None
+    if process.returncode and not _stop_requested.is_set():
+        raise RuntimeError((error or "").strip()[:300])
 
 
 NEURAL_RETRY_SECONDS = 60
@@ -210,6 +268,7 @@ def speak(text):
     offline replies aren't delayed by another network timeout. Cached phrases still use the neural voice.
     """
     global _neural_down_until
+    _stop_requested.clear()
     clean_phrase = sanitize_text(text)
     if not clean_phrase:
         return

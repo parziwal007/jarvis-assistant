@@ -28,6 +28,7 @@ class Task:
         self.status = "running"   # running / done / failed / cancelled
         self.result = ""
         self.started = time.time()
+        self.ended = None
         self.cancel = threading.Event()
 
 
@@ -67,6 +68,7 @@ def _run(task, work):
             task.status, task.result = "done", outcome.prompt
         else:
             task.status, task.result = "done", "" if outcome == "" else str(outcome or "Done.")
+    task.ended = time.time()
     if task.result:
         _report(task)
 
@@ -123,6 +125,21 @@ def take_held():
     with _lock:
         lines, _held[:] = list(_held), []
     return ("While you were away: " + " ".join(lines)) if lines else ""
+
+
+def snapshot(keep_finished=60):
+    """For the window: [{id, title, status, seconds}] for running tasks and ones that ended recently."""
+    now = time.time()
+    with _lock:
+        items = list(_tasks.values())
+    shown = []
+    for task in items:
+        ended = getattr(task, "ended", None)
+        if task.status != "running" and ended is not None and now - ended > keep_finished:
+            continue
+        seconds = int((ended or now) - task.started)
+        shown.append({"id": task.id, "title": task.title, "status": task.status, "seconds": seconds})
+    return shown
 
 
 def describe():

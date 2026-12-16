@@ -303,6 +303,19 @@ class Cancelled(Exception):
     pass
 
 
+# The window sets this to show each tool step as it runs: step_listener(tool, args, status), where status
+# is "run", "ok" or "fail". It must never raise into the agent.
+step_listener = None
+
+
+def _report_step(tool, args, status):
+    if step_listener is not None:
+        try:
+            step_listener(tool, args, status)
+        except Exception:
+            pass
+
+
 def _run_actions(actions, user_text, steps_left, cancel=None):
     """Runs actions in order. Returns (results, error, confirmation): results are (tool, outcome) pairs."""
     results = []
@@ -311,10 +324,13 @@ def _run_actions(actions, user_text, steps_left, cancel=None):
             raise Cancelled()
         _fill_missing_query(action, user_text)
         print(f"[Agent] {action['tool']} {action['args']}")
+        _report_step(action["tool"], action["args"], "run")
         try:
             outcome = tools.execute(action["tool"], action["args"])
         except tools.ToolError as exc:
+            _report_step(action["tool"], action["args"], "fail")
             return results, (action["tool"], str(exc)), None
+        _report_step(action["tool"], action["args"], "ok")
         if isinstance(outcome, app.ConfirmationRequest):
             return results, None, outcome
         results.append((action["tool"], outcome))
