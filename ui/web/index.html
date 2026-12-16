@@ -4,56 +4,75 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jarvis</title>
-<meta name="claude:search" content="A preview of a desktop voice assistant window in a holographic sci-fi HUD style. A glowing arc-reactor orb with spinning rings shows whether the assistant is listening, thinking or speaking, replies type out like a terminal, and bracketed panels list background operations, memory and system readouts.">
+<meta name="claude:search" content="A preview of a desktop voice assistant window styled like a cinematic holographic command centre. A large arc-reactor orb with a particle core and layered spinning rings sits over a perspective grid, flanked by system diagnostics, a radar of running operations, a memory bank, a communication log and a ticking clock. Panels turn amber or red on alerts.">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="booting">
 <div class="grid-bg" aria-hidden="true"></div>
+<div class="vignette" aria-hidden="true"></div>
 <div class="scan" aria-hidden="true"></div>
+<div class="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
 <header class="topbar">
-  <div class="brand"><b>J.A.R.V.I.S.</b><span>PERSONAL DESKTOP ASSISTANT</span></div>
-  <div class="top-status mono">
-    <span id="net-pill" class="tag"><i></i><span id="net-text">LINK …</span></span>
-    <span class="sep">//</span><span id="model-pill">CLOUD AI</span>
-    <span class="sep">//</span><span id="lock-pill">UNLOCKED</span>
-    <span class="sep">//</span><span id="clock">--:--</span>
+  <div class="brand">
+    <div class="title"><b id="brand">J.A.R.V.I.S.</b><span>JUST A RATHER VERY INTELLIGENT SYSTEM</span></div>
+    <div class="status-line mono">
+      <span id="net-pill" class="pill"><i></i><span id="net-text">LINK</span></span>
+      <span id="voice-pill" class="pill on"><i></i>VOICE</span>
+      <span id="model-pill" class="pill on"><i></i><span id="model-text">CLOUD AI</span></span>
+      <span id="lock-pill" class="pill"><i></i><span id="lock-text">SECURE</span></span>
+      <span class="sep">//</span><span id="status-line">ALL SYSTEMS NOMINAL</span>
+    </div>
+  </div>
+  <div class="chrono">
+    <div class="time mono"><span id="clock">--:--:--</span><small id="hundredths">.--</small></div>
+    <div class="date mono"><span id="day">----</span><span class="sep">//</span><span id="date">--.--.----</span></div>
   </div>
 </header>
 
+<div class="alert mono" id="alert" role="status"><b>⚠</b><span id="alert-text"></span></div>
+
 <main class="layout">
-  <!-- Left: reactor and readouts -->
+  <!-- Left: diagnostics, operations radar, memory -->
+  <aside class="col left">
+    <section class="panel" style="--i:0">
+      <h2 class="mono">SYSTEM DIAGNOSTICS <em>01</em></h2>
+      <div class="diag" id="diag">
+        <div class="meter" id="m-cpu"><span>CPU LOAD</span><b>--</b><div class="bar"><i></i></div></div>
+        <div class="meter" id="m-ram"><span>MEMORY</span><b>--</b><div class="bar"><i></i></div></div>
+        <div class="meter" id="m-bat"><span>POWER</span><b>--</b><div class="bar"><i></i></div></div>
+        <div class="kv"><span>NETWORK</span><b id="net">--</b></div>
+        <div class="kv"><span>SECURITY</span><b id="sec">--</b></div>
+        <div class="kv"><span>AI CORE</span><b id="core">--</b></div>
+      </div>
+    </section>
+    <section class="panel ops" style="--i:1">
+      <h2 class="mono">ACTIVE OPERATIONS <em id="task-count">0</em></h2>
+      <div class="ops-body">
+        <canvas id="radar" width="240" height="240"></canvas>
+        <ul class="tasks" id="tasks"><li class="empty mono">NO BACKGROUND OPERATIONS</li></ul>
+      </div>
+    </section>
+    <section class="panel grow private" style="--i:2">
+      <h2 class="mono">MEMORY CORE <em id="mem-count">0</em></h2>
+      <ul class="memory" id="memory"><li class="empty mono">MEMORY BANK EMPTY</li></ul>
+    </section>
+  </aside>
+
+  <!-- Centre: the reactor -->
   <section class="stage">
-    <div class="frame reactor-frame">
-      <canvas id="orb" width="680" height="680"></canvas>
+    <canvas id="orb"></canvas>
+    <div class="lockcard mono" aria-hidden="true">
+      <div class="lk-title">AUTHORIZATION REQUIRED</div>
+      <div class="lk-sub">VOICE OR TYPED PASSPHRASE // ALL CHANNELS ENCRYPTED</div>
     </div>
     <div class="state">
       <div class="state-title" id="state-title">STANDING BY</div>
       <div class="state-sub mono" id="state-sub">// SAY “JARVIS” OR TYPE BELOW</div>
     </div>
-    <canvas id="wave" width="680" height="70"></canvas>
-    <div class="frame readouts">
-      <div class="row">
-        <div class="big mono" id="time-big">--:--:--</div>
-        <div class="date mono"><span id="date">--.--.----</span><span id="day">----</span></div>
-      </div>
-      <div class="cells">
-        <div><span>SECURITY</span><b id="sec">--</b></div>
-        <div><span>NETWORK</span><b id="net">--</b></div>
-        <div class="gauge" id="cpu-g"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="15"/><circle class="fill" cx="18" cy="18" r="15" pathLength="100"/></svg><b id="cpu">--</b><span>CPU</span></div>
-        <div class="gauge" id="ram-g"><svg viewBox="0 0 36 36"><circle class="track" cx="18" cy="18" r="15"/><circle class="fill" cx="18" cy="18" r="15" pathLength="100"/></svg><b id="ram">--</b><span>RAM</span></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Middle: communication log -->
-  <section class="comms">
-    <div class="label mono">COMMUNICATION LOG <span class="sep">//</span> CH-01</div>
-    <div class="frame log-frame">
-      <div class="feed" id="feed"></div>
-    </div>
+    <canvas id="wave" width="1000" height="90"></canvas>
     <form class="composer" id="composer" autocomplete="off">
-      <div class="frame entry">
+      <div class="entry">
         <span class="prompt mono" id="prompt">&gt;_</span>
         <input id="input" class="mono" placeholder="ENTER COMMAND…" spellcheck="false">
         <button type="button" class="mic" id="mic" title="Wake Jarvis"><svg viewBox="0 0 24 24"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
@@ -62,20 +81,22 @@
     </form>
   </section>
 
-  <!-- Right: operations and memory -->
-  <aside class="side">
-    <div class="label mono">ACTIVE OPERATIONS <span class="count" id="task-count">0</span></div>
-    <div class="frame ops">
-      <ul class="tasks" id="tasks"><li class="empty mono">NO BACKGROUND OPERATIONS</li></ul>
-    </div>
-    <div class="label mono">MEMORY CORE <span class="count" id="mem-count">0</span></div>
-    <div class="frame mem grow">
-      <ul class="memory" id="memory"><li class="empty mono">MEMORY BANK EMPTY</li></ul>
-    </div>
+  <!-- Right: communication log and readouts -->
+  <aside class="col right">
+    <section class="panel grow comms" style="--i:3">
+      <h2 class="mono">COMMUNICATION LOG <em>CH-01</em></h2>
+      <div class="feed" id="feed"></div>
+    </section>
+    <section class="panel readouts mono" style="--i:4">
+      <div><span>UPTIME</span><b id="uptime">00:00:00</b></div>
+      <div><span>LATENCY</span><b id="latency">-- MS</b></div>
+      <div><span>COMMANDS</span><b id="cmds">000</b></div>
+      <div><span>FACTS</span><b id="facts">0</b></div>
+    </section>
   </aside>
 </main>
 
-<footer class="ticker mono"><span id="ticker">SESSION 000 CMDS // VOICE: WHISPER // MAIL: WATCHING // SAY “LOCK YOURSELF” TO SECURE</span></footer>
+<footer class="ticker mono"><span class="tag">EVENT STREAM</span><div class="stream"><div id="events"></div></div></footer>
 
 <script src="app.js"></script>
 </body>

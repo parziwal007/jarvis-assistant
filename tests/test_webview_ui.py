@@ -156,6 +156,23 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class StatusBatteryTests(unittest.TestCase):
+    def _status(self, battery):
+        app = webview_ui.JarvisApp(lambda *a, **k: ("", False), FakeListener(), lambda text: None)
+        with patch("psutil.sensors_battery", return_value=battery):
+            return app._status()
+
+    def test_battery_is_reported_for_the_power_meter(self):
+        from collections import namedtuple
+
+        Battery = namedtuple("Battery", "percent secsleft power_plugged")
+        status = self._status(Battery(18.6, 3600, False))
+        self.assertEqual(status["battery"], {"percent": 19, "plugged": False})
+
+    def test_desktop_without_battery_reports_none(self):
+        self.assertIsNone(self._status(None)["battery"])
+
+
 class TranscribingStateTests(unittest.TestCase):
     def test_shows_thinking_while_words_are_written_out(self):
         class Listener(FakeListener):
