@@ -12,7 +12,7 @@ import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory, offline, persona, profile, router, tasks
+from brain import llm, memory, offline, persona, profile, router, skills, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -41,6 +41,31 @@ LOCAL_RULES = (
 )
 
 
+def _skills_section(request, local=False):
+    """The learned skills that fit this request (and a pending skill offer), for the planner prompt."""
+    try:
+        section = skills.prompt_section(request, local=local)
+        draft = skills.pending_draft()
+    except Exception as exc:  # a broken skill file must never stop Jarvis from planning
+        logger.warning("Couldn't read skills: %s", exc)
+        return ""
+    if draft:
+        section += ("\n" if section else "") + (
+            f"You just offered to save the last task as a skill called \"{draft['name']}\". If the user agrees, "
+            "call save_drafted_skill (pass a name only if they gave one). If they decline or move on, ignore it.")
+    return f"{section}\n\n" if section else ""
+
+
+SKILL_RULES = (
+    "- Skills: \"when I say X, do Y\", \"learn this\", \"here's how to do X\" or \"always do X like this\" "
+    "mean learn_skill (name it, and write clear numbered steps using tool names where they fit). When the user "
+    "corrects how you did something (\"no, next time...\", \"you should have...\"), do what they asked and also "
+    "call improve_skill, without a name if you just followed a skill, otherwise learn_skill. \"What skills do you "
+    "have\" means list_skills; \"forget the X skill\" means forget_skill. Skills are instructions only: never "
+    "write or change program code because of one.\n"
+)
+
+
 def _local_planner_prompt(spoken=False, user_text=None):
     """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
     name = tools.user_name()
@@ -53,9 +78,11 @@ def _local_planner_prompt(spoken=False, user_text=None):
         f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
         f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
         + (f"{remembered}\n\n" if remembered else "")
+        + _skills_section(user_text or "", local=True)
         + "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         + LOCAL_RULES.format(max_actions=MAX_ACTIONS)
+        + SKILL_RULES
         + ("- This was heard by the microphone. If it clearly isn't meant for Jarvis, return "
            "{\"actions\": [], \"reply\": \"\"}.\n" if spoken else "")
     )
@@ -79,6 +106,7 @@ def _planner_prompt(spoken=False, user_text=None):
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"
         f"{remembered}"
+        f"{_skills_section(user_text or "")}"
         "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         "Rules:\n"
@@ -192,6 +220,7 @@ def _planner_prompt(spoken=False, user_text=None):
         "\"stop assuming X\" means forget_style.\n"
         "- \"What did we do yesterday\", \"where were we\", \"what was I working on Monday\" mean recall_day "
         "(unless your diary below already answers it).\n"
+        + SKILL_RULES +
         "- Conversation: when they just want to chat, chat back like a person who knows them: react to what "
         "they said, add something of your own, and ask a natural follow-up only when it fits."
         + ("\n- Your \"reply\" will be spoken aloud, so say it the way a person talks: contractions, no "
@@ -316,6 +345,8 @@ def _plan(messages, spoken, tier=router.FAST, user_text=None):
         plan["background"] = background is True or str(background).strip().lower() == "true"
         title = data.get("task_title") if isinstance(data, dict) else None
         plan["task_title"] = title.strip() if isinstance(title, str) and title.strip() else None
+        skill = data.get("skill") if isinstance(data, dict) else None
+        plan["skill"] = skill.strip() if isinstance(skill, str) and skill.strip() else None
     return plan, content, True
 
 
@@ -404,7 +435,12 @@ def handle(user_text, source="typed", allow_background=True):
     cancel = _cancel_event()
     _local.tools_used = []
     try:
-        result = _handle(user_text, source, allow_background, cancel)
+        draft = _skill_safely(skills.pending_draft)
+        try:
+            result = _handle(user_text, source, allow_background, cancel)
+        finally:
+            if draft and _skill_safely(skills.pending_draft) == draft:
+                _skill_safely(skills.discard_draft)  # the user moved on without saving the offered skill
     except Cancelled:
         print("[Agent] Interrupted; dropping this request.")
         return ""
@@ -461,7 +497,7 @@ def _handle(user_text, source, allow_background, cancel):
     if allow_background and plan["background"] and not _needs_foreground(plan):
         return _start_background(plan, content, messages, user_text, spoken)
     _report_ack(plan["reply"])
-    return _execute(plan, content, messages, user_text, spoken, cancel)
+    return _execute(plan, content, messages, user_text, spoken, cancel, offer_skill=source != "routine")
 
 
 def _handle_offline(user_text, source, reason):
@@ -489,7 +525,7 @@ def _start_background(plan, content, messages, user_text, spoken):
     title = plan.get("task_title") or user_text
     def work(cancel):
         try:
-            return _execute(plan, content, list(messages), user_text, spoken, cancel)
+            return _execute(plan, content, list(messages), user_text, spoken, cancel, offer_skill=False)
         except Cancelled:
             return ""
     try:
@@ -503,16 +539,24 @@ def _start_background(plan, content, messages, user_text, spoken):
     return reply
 
 
-def _execute(plan, content, messages, user_text, spoken, cancel=None):
+def _execute(plan, content, messages, user_text, spoken, cancel=None, offer_skill=True):
     """Runs the plan in rounds and returns the summary to speak, or a ConfirmationRequest."""
     said = []  # what the user hears: results of rounds that end the task
     steps_used = 0
+    ran = []  # (tool, args) of every step that worked, for drafting a skill afterwards
+    skill_used = _follow_skill(plan, None)
+    failed = False
     for round_number in range(1, MAX_ROUNDS + 1):
         results, error, confirmation = _run_actions(
             plan["actions"], user_text, MAX_TOTAL_STEPS - steps_used, cancel)
         steps_used += len(results) + (1 if error or confirmation else 0)
         outcomes = [_spoken_outcome(outcome) for _, outcome in results if outcome]
         has_data = any(isinstance(outcome, tools.ToolData) for _, outcome in results)
+        ran += [(action["tool"], action["args"]) for action in plan["actions"][:len(results)]]
+        if error:
+            failed = True
+            if skill_used:
+                _skill_safely(skills.note_failure, skill_used, error[0], error[1])
 
         if confirmation is not None:
             prompt = " ".join([*said, *outcomes, confirmation.prompt]).strip()
@@ -545,10 +589,37 @@ def _execute(plan, content, messages, user_text, spoken, cancel=None):
                 said.append(f"I couldn't finish that: {error[1]}")
             break
         plan = next_plan
+        skill_used = _follow_skill(plan, skill_used)
         if not plan["actions"]:
             said.append(plan["reply"] or " ".join(outcomes) or "Done.")
             break
 
     summary = " ".join(part for part in said if part) or plan["reply"] or "Done."
+    if offer_skill and not failed and not skill_used:
+        offer = _skill_safely(skills.draft_from_task, user_text, ran)
+        if offer:
+            summary = f"{summary.rstrip()} {offer}"
     llm.remember_exchange(user_text, summary)
     return summary
+
+
+SKILL_TOOLS = {"learn_skill", "improve_skill", "edit_skill", "show_skill", "list_skills", "forget_skill",
+               "save_drafted_skill"}
+
+
+def _skill_safely(function, *args):
+    try:
+        return function(*args)
+    except Exception as exc:  # learning must never break the task itself
+        logger.warning("Skill bookkeeping failed: %s", exc)
+        return None
+
+
+def _follow_skill(plan, current):
+    """Notes the skill a plan says it follows (once per request). Returns the skill in use, or None."""
+    if any(action["tool"] in SKILL_TOOLS for action in plan["actions"]):
+        return current or "-"  # teaching or editing skills: no draft offer, no usage count
+    wanted = plan.get("skill")
+    if wanted and not current and _skill_safely(skills.mark_used, wanted):
+        return wanted
+    return current

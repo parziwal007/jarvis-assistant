@@ -2129,6 +2129,15 @@ def _memory_call(function, *args):
         raise ToolError(str(exc)) from exc
 
 
+def _skill_call(function, *args):
+    from brain import skills
+
+    try:
+        return getattr(skills, function)(*args)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 @dataclass(frozen=True)
 class Tool:
     function: object
@@ -2349,6 +2358,35 @@ TOOLS = {
     "recall": Tool(lambda about=None: memory.recall(about),
                    "Say what Jarvis remembers about the user, or about one topic.",
                    {"about": _p("str", False, "topic, leave out for everything")}),
+    "learn_skill": Tool(lambda name, steps, when=None, triggers=None: _skill_call("learn", name, steps, when, None,
+                                                                                  triggers),
+                        "Save a reusable skill the user teaches (\"when I say X, do Y\", \"learn this\", "
+                        "\"here's how I like X done\"). Steps are plain instructions or tool calls; never code.",
+                        {"name": _p("str", True, "short name, e.g. 'start my day'"),
+                         "steps": _p("str", True, "numbered steps, one per line, e.g. '1. open_app VS Code\\n2. "
+                                     "get_schedule today'"),
+                         "when": _p("str", False, "when to use it, in the user's words"),
+                         "triggers": _p("str", False, "comma-separated phrases that should bring it up")}),
+    "improve_skill": Tool(lambda lesson, name=None: _skill_call("improve", name, lesson),
+                          "Refine a skill from the user's correction (\"no, next time do it like X\"). Leave name "
+                          "out for the skill just used.",
+                          {"lesson": _p("str", True, "what to do differently, one sentence"),
+                           "name": _p("str", False, "skill name; leave out for the one just used")}),
+    "edit_skill": Tool(lambda name, steps=None, when=None, new_name=None: _skill_call(
+                           "edit", name, steps, when, None, None, new_name),
+                       "Change a skill's steps, when-to-use, or name.",
+                       {"name": _p("str", True, "skill name"),
+                        "steps": _p("str", False, "the full new steps, numbered, one per line"),
+                        "when": _p("str", False, "new when-to-use"),
+                        "new_name": _p("str", False, "new name")}),
+    "show_skill": Tool(lambda name: _skill_call("show", name), "Say what a skill does, step by step.",
+                       {"name": _p("str", True, "skill name")}),
+    "list_skills": Tool(lambda: _skill_call("describe"), "Say which skills Jarvis has learned."),
+    "forget_skill": Tool(lambda name: _skill_call("forget", name), "Delete a learned skill.",
+                         {"name": _p("str", True, "skill name")}),
+    "save_drafted_skill": Tool(lambda name=None: _skill_call("save_draft", name),
+                               "Save the skill Jarvis just offered to save after a task (the user said yes).",
+                               {"name": _p("str", False, "a name if the user gave one")}),
 }
 
 
