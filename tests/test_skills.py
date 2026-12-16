@@ -135,9 +135,9 @@ class SkillStoreTests(SkillTestCase):
 class AgentSkillTests(SkillTestCase):
     def test_matching_skill_reaches_both_planner_prompts(self):
         skills.learn("Start my day", "open_app VS Code\nget_schedule morning", triggers="start my day")
-        self.assertIn("get_schedule morning", agent._planner_prompt(request="start my day"))
-        self.assertIn("get_schedule morning", agent._local_planner_prompt(request="start my day"))
-        self.assertNotIn("get_schedule morning", agent._planner_prompt(request="open spotify"))
+        self.assertIn("get_schedule morning", agent._planner_prompt(user_text="start my day"))
+        self.assertIn("get_schedule morning", agent._local_planner_prompt(user_text="start my day"))
+        self.assertNotIn("get_schedule morning", agent._planner_prompt(user_text="open spotify"))
         self.assertIn("learn_skill", agent._planner_prompt())
 
     def test_following_a_skill_counts_it_and_learns_from_a_failure(self):
@@ -201,7 +201,7 @@ class AgentSkillTests(SkillTestCase):
 
     def test_broken_skill_folder_never_stops_planning(self):
         with patch.object(skills, "prompt_section", side_effect=OSError("disk")):
-            self.assertIn("Respond with ONE JSON object", agent._planner_prompt(request="hi"))
+            self.assertIn("Respond with ONE JSON object", agent._planner_prompt(user_text="hi"))
 
 
 if __name__ == "__main__":

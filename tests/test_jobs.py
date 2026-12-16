@@ -344,8 +344,8 @@ class OutreachTests(unittest.TestCase):
             page = Path(folder) / "casa" / "index.html"
             page.parent.mkdir()
             page.write_text(sitebuilder.render(PLACES[0], {"tagline": "t", "intro": "i", "about": "a",
-                                                           "highlights": [], "cta": "c"}, "Not live yet."))
-            self.assertIn("Not live yet.", page.read_text())
+                                                           "highlights": [], "cta": "c"}, "Not live yet."), encoding="utf-8")
+            self.assertIn("Not live yet.", page.read_text(encoding="utf-8"))
             archive = zipfile.ZipFile(io.BytesIO(outreach._site_zip(page)))
             self.assertEqual(archive.namelist(), ["index.html"])
             self.assertNotIn("Not live yet.", archive.read("index.html").decode())
