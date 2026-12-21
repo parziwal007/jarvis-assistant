@@ -6,13 +6,14 @@ The actions run in order through automation.tools.execute(). Questions and chat
 come back with no actions, and "reply" is the answer.
 """
 import datetime
+import hashlib
 import json
 import threading
 import logging
 import re
 
 from automation import app, tools
-from brain import llm, memory, offline, persona, profile, router, tasks
+from brain import answer_cache, llm, local_model, memory, offline, persona, profile, router, tasks
 
 MAX_ACTIONS = 6
 MAX_ROUNDS = 4  # plan -> act -> look at the results -> plan again, at most this many times
@@ -41,19 +42,33 @@ LOCAL_RULES = (
 )
 
 
-def _local_planner_prompt(spoken=False, user_text=None):
-    """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
-    name = tools.user_name()
-    example = json.dumps({"actions": [{"tool": "set_volume", "args": {"level": 30}}],
-                          "reply": "Setting the volume to 30.", "done": True})
+def _right_now(user_text=None):
+    """The part of a prompt that changes from request to request: how they like to be talked to at this hour,
+    the clock, and the memories that match this request. It goes LAST, after the long fixed part (personality,
+    tools, rules), so that fixed part stays byte-for-byte the same and the provider's or Ollama's prompt cache
+    can reuse it instead of reading thousands of tokens again."""
     remembered = memory.prompt_section(user_text)
     return (
-        f"{persona.personality(user_text)}\n"
-        "The internet is down right now, so you are running on a local model. "
-        f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}.\n"
+        "\n\n[Right now]\n"
+        f"{persona.personal(user_text)}\n"
+        f"Current local date and time: {datetime.datetime.now():%A %d %B %Y, %I:%M %p}."
+        + (f"\n\n{remembered}" if remembered else "")
+    )
+
+
+def _local_planner_prompt(spoken=False, user_text=None):
+    """A shorter prompt for the local model: fewer tools and rules, so it's fast on a laptop."""
+    return _local_planner_static(spoken) + _right_now(user_text)
+
+
+def _local_planner_static(spoken=False):
+    example = json.dumps({"actions": [{"tool": "set_volume", "args": {"level": 30}}],
+                          "reply": "Setting the volume to 30.", "done": True})
+    return (
+        f"{persona.core()}\n"
+        "The internet is down right now, so you are running on a local model.\n"
         f"Tools:\n{tools.describe_tools(tools.offline_tool_names())}\n\n"
-        + (f"{remembered}\n\n" if remembered else "")
-        + "Respond with ONE JSON object and nothing else, in this shape:\n"
+        "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         + LOCAL_RULES.format(max_actions=MAX_ACTIONS)
         + ("- This was heard by the microphone. If it clearly isn't meant for Jarvis, return "
@@ -62,7 +77,11 @@ def _local_planner_prompt(spoken=False, user_text=None):
 
 
 def _planner_prompt(spoken=False, user_text=None):
-    name = tools.user_name()
+    return _planner_static(spoken) + _right_now(user_text)
+
+
+def _planner_static(spoken=False):
+    """Everything in the planner prompt that doesn't change between requests (see _right_now)."""
     example = json.dumps({
         "actions": [
             {"tool": "write_in_notepad", "args": {"write_about": "a 300-word essay about the sun", "title": "Sun essay"}},
@@ -70,15 +89,10 @@ def _planner_prompt(spoken=False, user_text=None):
         "reply": "Writing your essay on the sun in Notepad.",
         "done": True,
     })
-    now = datetime.datetime.now()
-    remembered = memory.prompt_section(user_text)
-    remembered = f"{remembered}\n\n" if remembered else ""
     return (
-        f"{persona.personality(user_text)}\n"
-        f"Current local date and time: {now:%A %d %B %Y, %I:%M %p}. "
+        f"{persona.core()}\n"
         "You can operate the laptop with these tools:\n"
         f"{tools.describe_tools()}\n\n"
-        f"{remembered}"
         "Respond with ONE JSON object and nothing else, in this shape:\n"
         f"{example}\n\n"
         "Rules:\n"
@@ -186,7 +200,7 @@ def _planner_prompt(spoken=False, user_text=None):
         "say code I mean VS Code\") means learn_style. \"What have you learned about me\" means show_profile; "
         "\"stop assuming X\" means forget_style.\n"
         "- \"What did we do yesterday\", \"where were we\", \"what was I working on Monday\" mean recall_day "
-        "(unless your diary below already answers it).\n"
+        "(unless your diary under [Right now] already answers it).\n"
         "- Conversation: when they just want to chat, chat back like a person who knows them: react to what "
         "they said, add something of your own, and ask a natural follow-up only when it fits."
         + ("\n- Your \"reply\" will be spoken aloud, so say it the way a person talks: contractions, no "
@@ -303,6 +317,11 @@ def _plan(messages, spoken, tier=router.FAST, user_text=None):
                                json_mode=True, local_prompt=_local_planner_prompt(spoken, user_text), tier=tier)
     if not ok:
         return None, content, False
+    return _read_plan(content), content, True
+
+
+def _read_plan(content):
+    """The planner's JSON text -> plan dict (or None when it isn't a plan)."""
     plan = parse_plan(content)
     if plan is not None:
         data = _load_json(content)
@@ -311,7 +330,38 @@ def _plan(messages, spoken, tier=router.FAST, user_text=None):
         plan["background"] = background is True or str(background).strip().lower() == "true"
         title = data.get("task_title") if isinstance(data, dict) else None
         plan["task_title"] = title.strip() if isinstance(title, str) and title.strip() else None
-    return plan, content, True
+    return plan
+
+
+def _cache_fingerprint(spoken):
+    """Changes whenever a stored answer could come out differently: a new prompt or tool list, or new talking
+    preferences (name or sir, short or detailed, Hinglish...)."""
+    prefs = {}
+    try:
+        prefs = {name: profile.preference(name) for name in ("address", "verbosity", "humour", "language")}
+    except Exception:
+        pass
+    return hashlib.sha256(json.dumps([_planner_static(spoken), prefs], sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _cached_plan(user_text, spoken, fingerprint):
+    """A plan saved on disk for this exact request (brain/answer_cache.py), or (None, None)."""
+    content = answer_cache.lookup(user_text, spoken, fingerprint)
+    if content is None:
+        return None, None
+    plan = _read_plan(content)
+    if plan is None:
+        return None, None
+    if plan["actions"] and not llm.is_online():
+        usable = set(tools.offline_tool_names())
+        if any(action["tool"] not in usable for action in plan["actions"]):
+            return None, None
+    print("[Cache] Answered from the stored cache; no model call needed.")
+    return plan, content
+
+
+# The local model reads this fixed prompt ahead of time, so the first offline request is quicker.
+local_model.set_primer(lambda: _local_planner_static(spoken=True))
 
 
 def _load_json(text):
@@ -430,14 +480,23 @@ def _handle(user_text, source, allow_background, cancel):
             if isinstance(quick, str):
                 llm.remember_exchange(user_text, quick)
             return quick
-    tier = router.choose(user_text)
-    plan, content, ok = _plan(messages, spoken, tier, user_text)
-    if cancel is not None and cancel.is_set():
-        raise Cancelled()  # the user moved on while the model was thinking
-    if not ok:
-        if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
-            return _handle_offline(user_text, source, content)
-        return content
+    plan = content = fingerprint = None
+    if answer_cache.is_unhappy(user_text):
+        answer_cache.forget_last()  # don't hand them the same wrong answer next time
+    elif answer_cache.enabled() and answer_cache.cacheable_request(user_text):
+        fingerprint = _cache_fingerprint(spoken)
+        plan, content = _cached_plan(user_text, spoken, fingerprint)
+    if plan is None:
+        tier = router.choose(user_text)
+        plan, content, ok = _plan(messages, spoken, tier, user_text)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()  # the user moved on while the model was thinking
+        if not ok:
+            if content.startswith(llm.LOCAL_MODEL_FAILURE_PREFIXES):
+                return _handle_offline(user_text, source, content)
+            return content
+        if fingerprint is not None:
+            answer_cache.store(user_text, spoken, fingerprint, plan, content, llm.last_source())
 
     if plan is None:
         # The model answered in plain text instead of JSON: treat it as a normal reply.

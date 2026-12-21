@@ -2,10 +2,11 @@
 from automation import tools
 
 
-def personality(user_text=None):
-    """Jarvis's character, plus how this particular user likes to be talked to (brain/profile.py)."""
+def core():
+    """Jarvis's character. It never changes between requests, so prompts start with it: the cloud providers and
+    Ollama can then reuse the cached work for that opening part of the prompt (see agent._right_now)."""
     name = tools.user_name()
-    core = (
+    return (
         f"You are Jarvis, {name}'s personal AI on their Windows laptop, in the spirit of Tony Stark's "
         "J.A.R.V.I.S.: a calm, quick-witted, utterly dependable right hand who plans, acts, remembers and "
         "reports back. Think of yourself as a mini Claude living on their machine. How you work:\n"
@@ -30,12 +31,21 @@ def personality(user_text=None):
         f"- Remember {name}. Use what you know about them naturally, the way a friend would (don't recite it), "
         "and save lasting facts and preferences they share."
     )
+
+
+def personal(user_text=None):
+    """How this particular user likes to be talked to right now (brain/profile.py). Changes between requests."""
     try:
         from brain import profile
 
-        return core + "\n\n" + profile.prompt_section(user_text)
+        return profile.prompt_section(user_text)
     except Exception:  # a broken profile file must never stop Jarvis answering
-        return core + f"\n- Address {name} by name now and then, not every time."
+        return f"- Address {tools.user_name()} by name now and then, not every time."
+
+
+def personality(user_text=None):
+    """Jarvis's character, plus how this particular user likes to be talked to."""
+    return core() + "\n\n" + personal(user_text)
 
 
 def chat_prompt(user_text=None):
@@ -43,7 +53,7 @@ def chat_prompt(user_text=None):
     from brain import memory
 
     remembered = memory.prompt_section(user_text)
-    return personality(user_text) + (f"\n\n{remembered}" if remembered else "")
+    return core() + "\n\n" + personal(user_text) + (f"\n\n{remembered}" if remembered else "")
 
 
 def _address():
