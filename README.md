@@ -57,6 +57,16 @@ volume, camera and more.
   and finally a queue that runs the request when the internet is back. The Gemma size is picked from
   your RAM/GPU (e4b, 12b or 26b) unless you set `JARVIS_LOCAL_MODEL`. Jarvis also switches to the offline
   Windows voice without waiting on network timeouts.
+- **Remembers answers (stored cache).** Ask the same standalone question twice ("what is photosynthesis",
+  "open Spotify and play lofi") and the second time comes straight from `jarvis_cache.sqlite3` in
+  `%LOCALAPPDATA%\JarvisAssistant`, with no model call, even after a restart. It never stores anything
+  time-sensitive (time, weather, news, mail, schedule, screen), anything that leans on the conversation or on
+  you ("open it", "my..."), offline-model answers, or plans that change or send things; only plans made of
+  harmless commands are replayed. Answers keep 24 h (`JARVIS_ANSWER_CACHE_HOURS`), plans 7 days
+  (`JARVIS_PLAN_CACHE_DAYS`); "that's wrong" drops the stored answer; `JARVIS_ANSWER_CACHE=off` turns it off.
+  The planner prompt also keeps its long fixed part (personality, tools, rules) first and the clock and
+  memories last, so Gemini's and Ollama's prompt caches reuse it, and offline Gemma pre-reads it when the
+  internet drops and stays loaded for `JARVIS_LOCAL_KEEP_ALIVE` (default 60m).
 - **Fast.** Typical command response cut from **15.7 s to 4.8 s** and the wake reply from **6.2 s to 2.3 s**
   (local speech-to-text, LLM-free quick commands, sentence-by-sentence neural speech).
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
