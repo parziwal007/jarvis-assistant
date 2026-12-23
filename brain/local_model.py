@@ -143,13 +143,39 @@ def chat(messages, system_prompt, max_tokens=1024, json_mode=False):
     return content
 
 
+_primer = None  # returns the fixed opening of the offline planner prompt (set by brain/agent.py)
+
+
+def set_primer(get_prompt):
+    """get_prompt() -> the system prompt every offline request starts with. warm_up() feeds it to the model once,
+    so Ollama already holds its KV cache and the first offline request only reads the new part."""
+    global _primer
+    _primer = get_prompt
+
+
 def warm_up():
-    """Loads the model into memory ahead of the first offline request (that first load can take a minute)."""
+    """Loads the model into memory ahead of the first offline request (that first load can take a minute), and
+    reads the fixed start of the planner prompt into Ollama's KV cache. keep_alive keeps both in memory, so later
+    requests that start with the same prompt skip re-reading it."""
     name = model_name()
     if not name or not available():
         return False
     payload = {"model": name, "keep_alive": KEEP_ALIVE, "options": {"num_ctx": CONTEXT_TOKENS}}
-    request = urllib.request.Request(f"{OLLAMA_URL}/api/generate", data=json.dumps(payload).encode("utf-8"),
+    endpoint = "/api/generate"
+    prefix = None
+    if _primer is not None:
+        try:
+            prefix = _primer()
+        except Exception as exc:  # a broken prompt must not stop the model loading
+            print(f"[Local AI] Couldn't build the prompt to pre-read: {exc}")
+    if prefix:
+        # Same model, options and system prompt as chat() so Ollama reuses this cache (a different num_ctx would
+        # reload the model and throw it away). One token is enough: the point is reading the prompt.
+        endpoint = "/api/chat"
+        payload.update(messages=[{"role": "system", "content": prefix}, {"role": "user", "content": "ready?"}],
+                       stream=False, think=False)
+        payload["options"].update(num_predict=1, temperature=0.3)
+    request = urllib.request.Request(f"{OLLAMA_URL}{endpoint}", data=json.dumps(payload).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS):
@@ -157,7 +183,8 @@ def warm_up():
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         print(f"[Local AI] Couldn't preload {name}: {exc}")
         return False
-    print(f"[Local AI] {name} is loaded and ready for offline requests.")
+    print(f"[Local AI] {name} is loaded and ready for offline requests"
+          + (" (planner prompt already read)." if prefix else "."))
     return True
 
 

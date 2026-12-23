@@ -7,6 +7,8 @@ volume, camera and more.
 
 ![Jarvis HUD](docs/hud.png)
 
+*The HUD window, shown with sample data.*
+
 <details>
 <summary>Start-up animation</summary>
 
@@ -17,7 +19,7 @@ volume, camera and more.
 
 - **Talk normally.** Whisper speech recognition runs locally; say "Jarvis" once and keep talking for a few
   minutes without repeating it. Background chatter is ignored.
-- **79 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
+- **103 tools, planned by an LLM agent.** The agent turns a sentence into a short JSON plan of tool calls,
   validated before anything runs. For multi-step jobs it looks at each round's results and plans the next
   step ("check my mail and reply to anything urgent"), then gives a short spoken summary. Common commands
   ("open camera", "volume 40") skip the LLM entirely.
@@ -66,12 +68,22 @@ volume, camera and more.
   and finally a queue that runs the request when the internet is back. The Gemma size is picked from
   your RAM/GPU (e4b, 12b or 26b) unless you set `JARVIS_LOCAL_MODEL`. Jarvis also switches to the offline
   Windows voice without waiting on network timeouts.
+- **Remembers answers (stored cache).** Ask the same standalone question twice ("what is photosynthesis",
+  "open Spotify and play lofi") and the second time comes straight from `jarvis_cache.sqlite3` in
+  `%LOCALAPPDATA%\JarvisAssistant`, with no model call, even after a restart. It never stores anything
+  time-sensitive (time, weather, news, mail, schedule, screen), anything that leans on the conversation or on
+  you ("open it", "my..."), offline-model answers, or plans that change or send things; only plans made of
+  harmless commands are replayed. Answers keep 24 h (`JARVIS_ANSWER_CACHE_HOURS`), plans 7 days
+  (`JARVIS_PLAN_CACHE_DAYS`); "that's wrong" drops the stored answer; `JARVIS_ANSWER_CACHE=off` turns it off.
+  The planner prompt also keeps its long fixed part (personality, tools, rules) first and the clock and
+  memories last, so Gemini's and Ollama's prompt caches reuse it, and offline Gemma pre-reads it when the
+  internet drops and stays loaded for `JARVIS_LOCAL_KEEP_ALIVE` (default 60m).
 - **Fast.** Typical command response cut from **15.7 s to 4.8 s** and the wake reply from **6.2 s to 2.3 s**
   (local speech-to-text, LLM-free quick commands, sentence-by-sentence neural speech).
 - **Safe by design.** Password lock (PBKDF2 hash, lockout after wrong tries), deletes go to the Recycle Bin
   only after a spoken "yes", messages are sent only to the person you named, power actions need a typed
   confirmation, and secrets are never read or sent.
-- **Tested.** 243 automated tests.
+- **Tested.** 440 automated tests.
 
 ## What it can do
 
@@ -114,7 +126,7 @@ flowchart LR
     Agent <--> LLM[Gemini API / backup model]
     Agent -- offline --> Offline[Offline rules, then local Gemma 4, then queue]
     Offline --> Tools
-    Agent --> Tools[79 tools: apps, files, mail, calendar, media, system]
+    Agent --> Tools[103 tools: apps, files, mail, calendar, media, system]
     Tools --> TTS[Neural text-to-speech]
     TTS --> Speaker[Speaker]
     Mail[Mail watcher] --> TTS
@@ -126,12 +138,14 @@ flowchart LR
 | `brain/` | LLM providers with fallback (`llm.py`) and the tool-planning agent (`agent.py`) |
 | `automation/` | The tools: apps, files, mail (IMAP/SMTP), calendar, camera, code review, password lock |
 | `mouth/` | Neural voice (edge-tts) with a phrase cache and an offline fallback voice |
-| `desktop_ui.py`, `intro.py` | The HUD window and start-up animation (Tkinter) |
+| `ui/` | The HUD window (web page shown with pywebview) |
+| `plugins/` | Connected services (MCP) catalog and your own Python tools |
+| `desktop_ui.py`, `intro.py` | The classic Tkinter window and start-up animation |
 | `tests/` | Automated tests |
 
 ## Tech stack
 
-Python · Gemini API · Ollama (Gemma 4) · faster-whisper · Vosk · edge-tts · Tkinter · Win32 API (ctypes) ·
+Python · Gemini API · Ollama (Gemma 4) · faster-whisper · Vosk · edge-tts · MCP · pywebview · Tkinter · SQLite · Win32 API (ctypes) ·
 IMAP/SMTP · iCalendar · OpenCV · psutil
 
 ## Setup (Windows 10/11)
@@ -141,7 +155,7 @@ IMAP/SMTP · iCalendar · OpenCV · psutil
    `gemma4:26b` (32 GB RAM or 16 GB+ GPU). `python jarvis_check.py` tells you which one Jarvis picked.
 2. Clone and install:
    ```powershell
-   git clone https://github.com/<your-username>/jarvis-assistant.git
+   git clone https://github.com/parziwal007/jarvis-assistant.git
    cd jarvis-assistant
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
@@ -173,7 +187,7 @@ IMAP/SMTP · iCalendar · OpenCV · psutil
 The multi-gigabyte Vosk fallback model in `model/` is not included. With the requirements installed,
 Jarvis uses faster-whisper by default and downloads its speech model on first run.
 
-Run the tests with `python -m unittest discover tests`.
+Run the tests with `python -m unittest discover -s tests -t .`.
 
 ## Privacy
 

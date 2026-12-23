@@ -27,3 +27,8 @@ if "appdata" in {part.casefold() for part in __import__("pathlib").Path(_tempfil
     os.makedirs(_home_tmp, exist_ok=True)
     _tempfile.tempdir = _home_tmp
     _atexit.register(_shutil.rmtree, _home_tmp, True)
+
+# The stored answer cache would let one test's mocked reply answer another test's identical request.
+# tests/test_answer_cache.py turns it on for itself.
+os.environ.setdefault("JARVIS_ANSWER_CACHE", "off")
+os.environ.setdefault("JARVIS_CACHE_FILE", os.path.join(_scratch, "answer_cache.sqlite3"))

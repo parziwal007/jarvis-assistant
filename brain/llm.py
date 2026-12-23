@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -554,12 +555,21 @@ def _ask_smart(provider, messages, system_prompt, max_tokens, json_mode):
         return None
 
 
+_answered_by = threading.local()
+
+
+def last_source():
+    """Who answered this thread's latest complete() call: "cloud", "local" or None (no answer)."""
+    return getattr(_answered_by, "source", None)
+
+
 def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_prompt=None, tier="fast"):
     """Sends messages to the first working cloud provider, then the local model (Gemma 4 via Ollama).
 
     Returns (content, ok). When ok is False, content is a user-facing error message.
     No caching and no conversation-history update: callers decide what to remember.
     """
+    _answered_by.source = None
     candidates = get_cloud_provider_candidates()
     tried = False
     for index, provider in enumerate(candidates):
@@ -572,6 +582,7 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_p
             if answered is not None:
                 model_name, content = answered
                 print(f"[LLM] Online mode (smart): answered by {provider} ({model_name})")
+                _answered_by.source = "cloud"
                 return content, True
             if provider == "gemini":
                 model_name, content = _gemini_with_backup(messages, system_prompt, max_tokens, json_mode, others)
@@ -580,6 +591,7 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_p
                     lambda: _request_openai_compatible(provider, messages, system_prompt, max_tokens, json_mode),
                     provider, others)
             print(f"[LLM] Online mode: answered by {provider} ({model_name})")
+            _answered_by.source = "cloud"
             return content, True
         except Exception as exc:
             if isinstance(exc, (urllib.error.URLError, TimeoutError, OSError)) and not isinstance(exc, urllib.error.HTTPError):
@@ -590,6 +602,7 @@ def _complete(messages, system_prompt, max_tokens=None, json_mode=False, local_p
         try:
             content = local_model.chat(messages, local_prompt or system_prompt, max_tokens or CHAT_MAX_TOKENS, json_mode)
             print(f"[LLM] Offline mode: answered by local {local_model.model_name()}")
+            _answered_by.source = "local"
             return content, True
         except local_model.LocalModelError as exc:
             logger.warning("Local model failed: %s", exc)

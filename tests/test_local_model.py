@@ -143,11 +143,38 @@ class WarmUpTests(unittest.TestCase):
             return FakeResponse(b"{}")
 
         with patch.dict(os.environ, {"JARVIS_LOCAL_MODEL": "gemma4:12b"}), \
+                patch.object(local_model, "_primer", None), \
                 patch.object(local_model, "available", return_value=True), \
                 patch.object(local_model.urllib.request, "urlopen", side_effect=fake_urlopen):
             self.assertTrue(local_model.warm_up())
         self.assertTrue(sent["url"].endswith("/api/generate"))
         self.assertEqual(sent["keep_alive"], local_model.KEEP_ALIVE)
+
+    def test_warm_up_pre_reads_the_planner_prompt_with_the_same_settings_as_chat(self):
+        sent = []
+
+        def fake_urlopen(request, timeout=None):
+            sent.append((request.full_url, json.loads(request.data.decode())))
+            return FakeResponse(json.dumps({"message": {"content": "ok"}}).encode())
+
+        with patch.dict(os.environ, {"JARVIS_LOCAL_MODEL": "gemma4:12b"}), \
+                patch.object(local_model, "_primer", lambda: "FIXED PROMPT"), \
+                patch.object(local_model, "available", return_value=True), \
+                patch.object(local_model.urllib.request, "urlopen", side_effect=fake_urlopen):
+            self.assertTrue(local_model.warm_up())
+            local_model.chat([{"role": "user", "content": "hi"}], "FIXED PROMPT and the rest")
+        (warm_url, warm), (_, chat) = sent
+        self.assertTrue(warm_url.endswith("/api/chat"))
+        self.assertEqual(warm["messages"][0], {"role": "system", "content": "FIXED PROMPT"})
+        self.assertEqual(warm["options"]["num_predict"], 1)
+        self.assertEqual(warm["keep_alive"], chat["keep_alive"])
+        self.assertEqual(warm["options"]["num_ctx"], chat["options"]["num_ctx"])  # else Ollama reloads the model
+        self.assertTrue(chat["messages"][0]["content"].startswith(warm["messages"][0]["content"]))
+
+    def test_agent_registers_its_offline_prompt_as_the_primer(self):
+        from brain import agent
+
+        self.assertTrue(agent._local_planner_prompt(True, "hello").startswith(local_model._primer()))
 
     def test_warm_up_skips_when_not_installed(self):
         with patch.object(local_model, "available", return_value=False):
